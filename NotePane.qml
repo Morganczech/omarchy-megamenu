@@ -72,9 +72,87 @@ Item {
     pane.applyingDraft = true
     editor.text = pane.draftText
     pane.applyingDraft = false
+    if (pane.findOpen) pane.rebuildFindMatches()
   }
 
   property bool applyingDraft: false
+  property bool findOpen: false
+  property string findQuery: ""
+  property var findMatches: []
+  property int findIndex: -1
+
+  function tr(key) {
+    // Megamenu injects tr via property when available; fall back to English keys used as labels.
+    if (pane.roleColorFor && pane.searchField && pane.searchField.parent) {
+      // Prefer menu.tr if exposed later; labels come from Megamenu binding below.
+    }
+    return pane.labels && pane.labels[key] ? pane.labels[key] : key
+  }
+
+  property var labels: ({})
+
+  function rebuildFindMatches() {
+    var q = String(pane.findQuery || "")
+    var matches = []
+    if (q.length > 0) {
+      var hay = String(editor.text || "")
+      var hayLower = hay.toLowerCase()
+      var needle = q.toLowerCase()
+      var from = 0
+      while (from <= hayLower.length) {
+        var at = hayLower.indexOf(needle, from)
+        if (at < 0) break
+        matches.push(at)
+        from = at + Math.max(1, needle.length)
+      }
+    }
+    pane.findMatches = matches
+    if (matches.length === 0) {
+      pane.findIndex = -1
+      return
+    }
+    if (pane.findIndex < 0 || pane.findIndex >= matches.length)
+      pane.findIndex = 0
+  }
+
+  function revealFindMatch(index) {
+    var matches = pane.findMatches || []
+    if (!matches.length) return
+    var i = ((index % matches.length) + matches.length) % matches.length
+    pane.findIndex = i
+    var start = matches[i]
+    var end = start + String(pane.findQuery || "").length
+    editor.select(start, end)
+    editor.cursorPosition = end
+    // Keep selection visible after cursor move in some Qt builds.
+    editor.select(start, end)
+  }
+
+  function findNext() {
+    pane.rebuildFindMatches()
+    if (!pane.findMatches.length) return
+    pane.revealFindMatch(pane.findIndex < 0 ? 0 : pane.findIndex + 1)
+  }
+
+  function findPrev() {
+    pane.rebuildFindMatches()
+    if (!pane.findMatches.length) return
+    pane.revealFindMatch(pane.findIndex < 0 ? pane.findMatches.length - 1 : pane.findIndex - 1)
+  }
+
+  function openFind() {
+    pane.findOpen = true
+    pane.rebuildFindMatches()
+    Qt.callLater(function () { findInput.forceActiveFocus(); findInput.selectAll() })
+  }
+
+  function closeFind() {
+    pane.findOpen = false
+    pane.findQuery = ""
+    pane.findMatches = []
+    pane.findIndex = -1
+    editor.forceActiveFocus()
+  }
 
   Row {
     anchors.fill: parent
@@ -253,18 +331,131 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.margins: Style.space(8)
-        z: 2
+        z: 3
         visible: String(pane.draftText || "").trim().length > 0 || String(pane.currentPath || "").length > 0
         text: pane.omawriteLabel
         bordered: true
         onClicked: pane.omawriteRequested()
       }
 
+      Rectangle {
+        id: findBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: Style.space(8)
+        anchors.rightMargin: omawriteButton.visible ? omawriteButton.width + Style.space(16) : Style.space(8)
+        height: pane.findOpen ? Style.space(34) : 0
+        visible: pane.findOpen
+        radius: Style.cornerRadius > 0 ? Math.max(4, Style.cornerRadius - 2) : 4
+        color: Util.alpha(pane.foreground, 0.06)
+        border.width: 1
+        border.color: Util.alpha(pane.foreground, 0.18)
+        z: 2
+        clip: true
+
+        Row {
+          anchors.fill: parent
+          anchors.leftMargin: Style.space(8)
+          anchors.rightMargin: Style.space(6)
+          spacing: Style.space(6)
+
+          TextField {
+            id: findInput
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(Style.space(140), parent.width - Style.space(210))
+            height: Style.space(26)
+            placeholderText: pane.tr("noteFindPlaceholder")
+            text: pane.findQuery
+            font.family: pane.fontFamily
+            font.pixelSize: Style.font.caption
+            onTextChanged: {
+              if (pane.findQuery === text) {
+                pane.rebuildFindMatches()
+                if (pane.findMatches.length) pane.revealFindMatch(0)
+                return
+              }
+              pane.findQuery = text
+              pane.rebuildFindMatches()
+              if (pane.findMatches.length) pane.revealFindMatch(0)
+            }
+            Keys.onPressed: function (event) {
+              var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+              if (event.key === Qt.Key_Escape) {
+                pane.closeFind()
+                event.accepted = true
+                return
+              }
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_F3) {
+                if (event.modifiers & Qt.ShiftModifier) pane.findPrev()
+                else pane.findNext()
+                event.accepted = true
+                return
+              }
+              if (ctrl && event.key === Qt.Key_G) {
+                if (event.modifiers & Qt.ShiftModifier) pane.findPrev()
+                else pane.findNext()
+                event.accepted = true
+              }
+            }
+          }
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(64)
+            horizontalAlignment: Text.AlignHCenter
+            text: {
+              if (!String(pane.findQuery || "").length) return ""
+              if (!pane.findMatches.length) return pane.tr("noteFindNone")
+              return pane.tr("noteFindCount").replace("%1", String(pane.findIndex + 1)).replace("%2", String(pane.findMatches.length))
+            }
+            color: Color.muted
+            font.family: pane.fontFamily
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+          }
+
+          Button {
+            anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(26)
+            verticalPadding: Style.space(2)
+            text: "󰒮"
+            tooltipText: pane.tr("noteFindPrev")
+            bordered: true
+            onClicked: pane.findPrev()
+          }
+
+          Button {
+            anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(26)
+            verticalPadding: Style.space(2)
+            text: "󰒭"
+            tooltipText: pane.tr("noteFindNext")
+            bordered: true
+            onClicked: pane.findNext()
+          }
+
+          Button {
+            anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(26)
+            verticalPadding: Style.space(2)
+            text: "✕"
+            bordered: true
+            onClicked: pane.closeFind()
+          }
+        }
+      }
+
       ScrollView {
         id: editorScroll
         anchors.fill: parent
         anchors.margins: Style.space(8)
-        anchors.topMargin: omawriteButton.visible ? omawriteButton.height + Style.space(12) : Style.space(8)
+        anchors.topMargin: {
+          var top = Style.space(8)
+          if (omawriteButton.visible) top = Math.max(top, omawriteButton.height + Style.space(12))
+          if (pane.findOpen) top = Math.max(top, findBar.height + Style.space(16))
+          return top
+        }
 
         TextArea {
           id: editor
@@ -296,18 +487,27 @@ Item {
 
           Keys.priority: Keys.BeforeItem
           Keys.onEscapePressed: function (event) {
+            if (pane.findOpen) {
+              pane.closeFind()
+              event.accepted = true
+              return
+            }
             pane.editorFocused = false
             event.accepted = true
             Qt.callLater(function () {
               if (pane.searchField) pane.searchField.forceActiveFocus()
             })
           }
-          // TextArea swallows Ctrl+S unless the shortcut override is accepted first.
+          // TextArea swallows Ctrl+S / Ctrl+F unless the shortcut override is accepted first.
           Keys.onShortcutOverride: function (event) {
             var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             var meta = (event.modifiers & Qt.MetaModifier) !== 0
             var alt = (event.modifiers & Qt.AltModifier) !== 0
-            if (ctrl && event.key === Qt.Key_S) {
+            if (ctrl && (event.key === Qt.Key_S || event.key === Qt.Key_F || event.key === Qt.Key_G)) {
+              event.accepted = true
+              return
+            }
+            if (event.key === Qt.Key_F3) {
               event.accepted = true
               return
             }
@@ -321,6 +521,18 @@ Item {
             var alt = (event.modifiers & Qt.AltModifier) !== 0
             if (ctrl && event.key === Qt.Key_S) {
               pane.saveRequested()
+              event.accepted = true
+              return
+            }
+            if (ctrl && event.key === Qt.Key_F) {
+              pane.openFind()
+              event.accepted = true
+              return
+            }
+            if (event.key === Qt.Key_F3 || (ctrl && event.key === Qt.Key_G)) {
+              if (!pane.findOpen) pane.openFind()
+              else if (event.modifiers & Qt.ShiftModifier) pane.findPrev()
+              else pane.findNext()
               event.accepted = true
               return
             }

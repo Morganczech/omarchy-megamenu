@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "gruut.megamenu",
   "name": "Omarchy Megamenu",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "Morganczech",
   "license": "MIT",
   "homepage": "https://github.com/Morganczech/omarchy-megamenu",
-  "description": "Theme-aware megamenu with spaces, quick access orbit, colored categories, bookmarks & local apps, browser page save, and bookmark importer.",
+  "description": "Theme-aware megamenu with spaces, notes, quick orbit, smart search, Zen space routing, colored categories, bookmarks & apps, browser page save, and bookmark importer.",
   "kinds": [
     "menu",
     "bar-widget"
@@ -23,7 +23,7 @@
     "allowMultiple": false,
     "defaultSection": "left",
     "defaults": {
-      "icon": "󰀻",
+      "icon": "\udb80\udc3b",
       "language": "auto"
     },
     "schema": [

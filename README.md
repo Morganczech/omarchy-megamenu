@@ -6,6 +6,34 @@ Guide: [megamenu.rovix.eu](https://megamenu.rovix.eu)
 
 ![Omarchy Megamenu preview](preview.png)
 
+## Search Markdown notes
+
+Type `#` for notes only. Titles, filenames and badges are searchable immediately.
+In Settings, enable **Search note contents with #** to build a local SQLite FTS5
+index of Markdown in your configured note folders. For example, `# insulation`
+matches word prefixes and `# "roof insulation"` matches a phrase. Enter opens
+the selected note. The results list shows matching text in brackets.
+
+The index lives in `$XDG_CACHE_HOME/omarchy-megamenu-notes/index.sqlite`
+(default `~/.cache/omarchy-megamenu-notes/index.sqlite`). It can include up to
+2,000 files, 1 MiB per file and 48 MiB of Markdown input. A scan on menu open
+picks up external edits. Disabling the feature pauses indexing. **Delete index**
+also removes the local cache. **Rebuild index** recreates it from Markdown.
+When FTS5 is unavailable, title and badge searches remain available.
+
+## Web search
+
+Type `? linux omarchy` to search with the default engine (initially DuckDuckGo).
+Use `?gh quickshell` for GitHub or `?aw bluetooth` for ArchWiki. Type `?`
+to list enabled services, choose one with the arrow keys, and press Enter to
+insert its shortcut. Enter with a query opens the browser. Queries stay local
+while typing and are excluded from adaptive search history.
+
+Open the gear and select **Web search** to choose a default engine or browser,
+reorder services, and add, edit, disable or remove them. A custom service needs
+a unique shortcut and an HTTPS URL with one `{query}` placeholder after the
+hostname, such as `https://example.org/search?q={query}`.
+
 ## Features
 
 - **Spaces (Workspaces for Links, Feeds & Apps):**
@@ -38,6 +66,9 @@ Guide: [megamenu.rovix.eu](https://megamenu.rovix.eu)
 - **Browser Bookmark Importer:**
   - Automatically detects bookmark profiles from installed Chromium-based browsers (Brave, Chromium, Chrome, Vivaldi, Edge) and Firefox/Zen/LibreWolf (`places.sqlite`), as well as exported HTML files (`~/Downloads/bookmarks.html`).
   - Select which bookmark folders to import as color-coded categories into the active space.
+- **Zen Browser space routing:**
+  - Edit a Megamenu space and set **Zen Browser space** to the exact Zen space name. Links from that Megamenu space open with `zen --space <name> <url>` when Zen is installed. Leave empty to keep the system default browser (`xdg-open`).
+
 - **Save the current page (Firefox / Zen / Chrome):**
   - Install the [Omarchy Megamenu](https://addons.mozilla.org/firefox/addon/omarchy-megamenu/) add-on in Firefox or Zen (Chrome can load `extension/` unpacked), then enable **Page save** in Megamenu so the local native-messaging helper can write bookmarks.
   - The toolbar popup picks a space and category (**Seznam čtení** is seeded automatically). Megamenu reloads `data.json` the next time it opens.
@@ -99,6 +130,7 @@ omarchy-shell shell toggle gruut.megamenu
 | **`Alt+E`** | Edit selected item |
 | **`Ctrl+N`** | Add new bookmark, command, or local application (in the Note space: start a new note) |
 | **`Ctrl+S`** | Save the open note (Note space, editor focused) |
+| **`Ctrl+F`** | Find in the open note (Note space, editor focused; Enter / F3 next match) |
 | **`SUPER + N`** | Optional, off by default. Opens the Note space with a new note. Turn it on from the shortcut dialog; it is not a default binding |
 | **`Esc`** | Close modal / context menu / Megamenu |
 
@@ -180,7 +212,7 @@ The **Note** space keeps your own notes as plain Markdown files.
 
 - **Write folder:** pick the one folder where new notes are created. Open the **Folders** control in the note list header and set it there.
 - **More folders:** attach extra folders in the same control. Their existing `.md` files (including nested ones, but not hidden directories) are listed; new files are never created there.
-- **Edit plain Markdown:** the right pane is a plain text editor. A line such as `# Nadpis` is kept in the file, and the file is named after the title (`Nadpis.md`). YAML frontmatter at the top of a file is preserved and not shown in the editor. `Ctrl+S` saves, and leaving a note that has text saves it too. An empty draft creates no file.
+- **Edit plain Markdown:** the right pane is a plain text editor. A line such as `# Nadpis` is kept in the file, and the file is named after the title (`Nadpis.md`). YAML frontmatter at the top of a file is preserved and not shown in the editor. `Ctrl+S` saves, `Ctrl+F` finds text in the open note, and leaving a note that has text saves it too. An empty draft creates no file.
 - **Pin a note:** the pin icon on a note card keeps that note above the others. The most recently pinned note is first. Click the pin again to unpin. The icon is colored while the note is pinned. Keys `1`–`6` do not open notes.
 - **Categories:** note categories use the same filter row under the search field as other spaces. Badges stay on the cards.
 - **Find a note:** typing in any space also matches note titles, file names, and badges. Choosing a match opens it in the Note space.
@@ -188,7 +220,7 @@ The **Note** space keeps your own notes as plain Markdown files.
 - **Delete moves the file to trash:** after a confirmation the file goes to the system trash, so it can be restored. Cancel leaves it alone.
 - **Shared folders:** reading, saving, and renaming notes use directory descriptors without following symbolic links. Renaming never overwrites an existing destination. Moving to the system trash is refused when another user can replace a directory in the path, or owns the note or an ancestor directory; use your file manager for those notes. This restriction preserves the original location in the system trash's restore metadata. Paths containing symbolic-link directories are not supported.
 - **`SUPER + N` is opt-in:** open the shortcut dialog from the top bar and turn on the note shortcut row. Nothing is written to `bindings.lua` until you do. It opens a new note even when Megamenu is already open.
-- **Top-bar `▾` menu:** the top row shows shortcut, add item, add category, close, and `▾`. **Page save**, language, and import are inside the `▾` menu, in every space.
+- **Settings:** open the gear to change language, menu font (Nerd Font monospace), shortcuts, page-save helper, bookmark import, smart search, notes folders/index, and web search defaults.
 
 Notes are files you own. Removing the plugin does not delete them.
 
