@@ -6,6 +6,7 @@ import QtQuick
 import QtCore as Core
 import QtQuick.Controls
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "WebSearch.js" as WebSearch
 import "Learning.js" as Learning
@@ -168,13 +169,13 @@ Item {
   property string formNoteShortcutCombo: "SUPER + N"
 
   // Theme-bound surface tokens from qs.Commons
-  property color background: Color.menu.background
-  property color foreground: Color.menu.text
-  property color border: Color.menu.border
+  property color background: Commons.Color.menu.background
+  property color foreground: Commons.Color.menu.text
+  property color border: Commons.Color.menu.border
   property var borderSpec: Border.surfaceSpec("menu", "border", border, Math.max(1, Style.space(2)))
-  property color scrim: Color.menu.scrim
-  property color selectedBackground: Color.menu.selectedBackground
-  property color selectedText: Color.menu.selectedText
+  property color scrim: Commons.Color.menu.scrim
+  property color selectedBackground: Commons.Color.menu.selectedBackground
+  property color selectedText: Commons.Color.menu.selectedText
   readonly property int cornerRadius: Style.cornerRadius
   // Empty menuFont = follow Omarchy theme / OMARCHY_MENU_FONT.
   readonly property string fontFamily: {
@@ -580,7 +581,7 @@ Item {
   }
 
   function roleColor(role) {
-    return ThemePalette.resolveRoleColor(root.palette, role, Color.accent)
+    return ThemePalette.resolveRoleColor(root.palette, role, Commons.Color.accent)
   }
 
   function itemAccentColor(item, fallbackRole) {
@@ -599,7 +600,7 @@ Item {
     if (fallbackRole) {
       return root.roleColor(fallbackRole)
     }
-    return Color.accent
+    return Commons.Color.accent
   }
 
   // Stable accent for a space tab: explicit role, else first category, else id hash.
@@ -3299,7 +3300,7 @@ Item {
                 Text {
                   anchors.centerIn: parent
                   text: "+"
-                  color: Color.muted
+                  color: Commons.Color.muted
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
                   font.bold: true
@@ -3482,7 +3483,7 @@ Item {
                       id: cmdPillLabel
                       anchors.centerIn: parent
                       text: "> apps"
-                      color: (root.parsedQuery.mode === "commands") ? root.roleColor("green") : Color.muted
+                      color: (root.parsedQuery.mode === "commands") ? root.roleColor("green") : Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -3513,7 +3514,7 @@ Item {
                       id: escLabel
                       anchors.centerIn: parent
                       text: "ESC"
-                      color: Color.muted
+                      color: Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -3813,7 +3814,7 @@ Item {
 
               Text {
                 text: root.tr("orbitSubheader")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -3908,7 +3909,7 @@ Item {
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: orbitItem ? (Storage.extractDomain(orbitItem.url) || orbitItem.subtitle) : ""
-                        color: Color.muted
+                        color: Commons.Color.muted
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                       }
@@ -3926,7 +3927,7 @@ Item {
                       Text {
                         anchors.centerIn: parent
                         text: "#" + (index + 1)
-                        color: Color.muted
+                        color: Commons.Color.muted
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                         font.bold: true
@@ -3948,7 +3949,7 @@ Item {
                       elide: Text.ElideRight
                       textFormat: Text.PlainText
                       text: orbitItem ? orbitItem.subtitle : ""
-                      color: Color.muted
+                      color: Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -3987,7 +3988,7 @@ Item {
                   Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: root.tr("slotPrefix") + " [" + (index + 1) + "]"
-                    color: Color.muted
+                    color: Commons.Color.muted
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
                   }
@@ -4292,7 +4293,7 @@ Item {
                       topPadding: Style.space(16)
                       horizontalAlignment: Text.AlignHCenter
                       text: root.fetchingLiveFeeds ? root.tr("liveFetchingText") : root.tr("liveEmptyText")
-                      color: Color.muted
+                      color: Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
                     }
@@ -4433,7 +4434,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
                                 text: modelData.subtitle || Storage.extractDomain(modelData.url)
-                                color: Color.muted
+                                color: Commons.Color.muted
                                 font.family: root.fontFamily
                                 font.pixelSize: Style.font.caption
                               }
@@ -4491,7 +4492,7 @@ Item {
                             Text {
                               anchors.centerIn: parent
                               text: "▲"
-                              color: Color.muted
+                              color: Commons.Color.muted
                               font.family: root.fontFamily
                               font.pixelSize: Style.font.caption
                             }
@@ -4520,7 +4521,7 @@ Item {
                             Text {
                               anchors.centerIn: parent
                               text: "▼"
-                              color: Color.muted
+                              color: Commons.Color.muted
                               font.family: root.fontFamily
                               font.pixelSize: Style.font.caption
                             }
@@ -4545,7 +4546,7 @@ Item {
                             Text {
                               anchors.centerIn: parent
                               text: (modelData.isLiveItem || modelData.isSystemResult) ? "󰐃" : (modelData.favorite ? "★" : "☆")
-                              color: modelData.favorite ? root.roleColor("yellow") : Color.muted
+                              color: modelData.favorite ? root.roleColor("yellow") : Commons.Color.muted
                               font.family: root.fontFamily
                               font.pixelSize: Style.font.bodySmall
                             }
@@ -4688,7 +4689,7 @@ Item {
                   anchors.centerIn: parent
                   visible: root.matchedSystemApps.length === 0
                   text: root.tr(root.isWebMode ? "webNoService" : root.parsedQuery.mode === "notes" ? "noNoteHits" : "noAppsMatchedText")
-                  color: Color.muted
+                  color: Commons.Color.muted
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                 }
@@ -4792,7 +4793,7 @@ Item {
                           textFormat: Text.PlainText
                           maximumLineCount: 1
                           text: (appSub || modelData.id).replace(/\s+/g, " ").trim()
-                          color: Color.muted
+                          color: Commons.Color.muted
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.caption
                         }
@@ -4877,7 +4878,7 @@ Item {
                   ? root.statusBannerText
                   : (root.tr("footerActiveSpace") + ": " + root.activeSpaceId.toUpperCase()
                      + "  |  " + root.tr("footerItems") + ": " + root.currentSpaceItems.length)
-                color: root.statusBannerText !== "" ? root.roleColor("green") : Color.muted
+                color: root.statusBannerText !== "" ? root.roleColor("green") : Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: true
@@ -4893,7 +4894,7 @@ Item {
 
             Text {
               text: root.tr("footerShortcuts")
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
             }
@@ -4929,9 +4930,9 @@ Item {
         height: Math.min(contextMenuCol.implicitHeight + Style.space(16),
                          Math.max(Style.space(120), card.height - root.contextMenuY - Style.space(12)))
         radius: Style.cornerRadius > 0 ? Math.max(6, Style.cornerRadius) : 6
-        color: Color.popups.background
+        color: Commons.Color.popups.background
         border.width: 1.5
-        border.color: Color.popups.border
+        border.color: Commons.Color.popups.border
         z: 50
 
         // Keep the popup on-card when its content (Move browse lists) grows.
@@ -4976,7 +4977,7 @@ Item {
               height: Style.space(30)
               radius: 4
               color: noteCtxMouse.containsMouse
-                ? (modelData.danger ? Util.alpha(Color.urgent, 0.18) : root.selectedBackground)
+                ? (modelData.danger ? Util.alpha(Commons.Color.urgent, 0.18) : root.selectedBackground)
                 : "transparent"
 
               Text {
@@ -4988,7 +4989,7 @@ Item {
                 elide: Text.ElideRight
                 text: modelData.label
                 color: modelData.danger
-                  ? Color.urgent
+                  ? Commons.Color.urgent
                   : (noteCtxMouse.containsMouse ? root.selectedText : root.foreground)
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -5020,7 +5021,7 @@ Item {
           Text {
             visible: root.contextMenuItem && root.contextMenuItem.type === "url"
             text: root.tr("ctxLaunchInTarget")
-            color: Color.muted
+            color: Commons.Color.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption - 1
             font.bold: true
@@ -5213,7 +5214,7 @@ Item {
               anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
               text: "Alt+E"
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
             }
@@ -5332,14 +5333,14 @@ Item {
             width: contextMenuCol.width
             height: Style.space(30)
             radius: 4
-            color: delCtxMouse.containsMouse ? Util.alpha(Color.urgent, 0.18) : "transparent"
+            color: delCtxMouse.containsMouse ? Util.alpha(Commons.Color.urgent, 0.18) : "transparent"
 
             Text {
               anchors.left: parent.left
               anchors.leftMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
               text: root.tr("ctxDelete")
-              color: Color.urgent
+              color: Commons.Color.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               font.bold: true
@@ -5375,9 +5376,9 @@ Item {
         width: Style.space(254)
         height: spacesDropdownCol.implicitHeight + Style.space(16)
         radius: Style.cornerRadius > 0 ? Math.max(6, Style.cornerRadius) : 6
-        color: Color.popups.background
+        color: Commons.Color.popups.background
         border.width: 1.5
-        border.color: Color.popups.border
+        border.color: Commons.Color.popups.border
         z: 55
 
         MouseArea {
@@ -5393,7 +5394,7 @@ Item {
 
           Text {
             text: root.tr("spacesDropdownHeader")
-            color: Color.muted
+            color: Commons.Color.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption - 1
             font.bold: true
@@ -5476,7 +5477,7 @@ Item {
                 Text {
                   anchors.centerIn: parent
                   text: "󰏫"
-                  color: editSpaceDropMouse.containsMouse ? root.foreground : Color.muted
+                  color: editSpaceDropMouse.containsMouse ? root.foreground : Commons.Color.muted
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
@@ -5532,7 +5533,7 @@ Item {
           height: itemModalCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -5601,7 +5602,7 @@ Item {
 
               Text {
                 text: root.tr("pickInstalledAppLabel")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -5689,7 +5690,7 @@ Item {
               Column {
                 width: (parent.width - Style.space(10)) / 2
                 spacing: 4
-                Text { text: root.tr("fieldTitle"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldTitle"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   id: itemTitleInput
                   width: parent.width
@@ -5702,7 +5703,7 @@ Item {
               Column {
                 width: (parent.width - Style.space(10)) / 2
                 spacing: 4
-                Text { text: root.tr("fieldSubtitle"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldSubtitle"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   width: parent.width
                   placeholderText: root.tr("fieldSubtitlePlaceholder")
@@ -5721,7 +5722,7 @@ Item {
               Column {
                 width: parent.width
                 spacing: 4
-                Text { text: root.tr("fieldCommand"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldCommand"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   width: parent.width
                   placeholderText: root.tr("fieldCommandPlaceholder")
@@ -5733,7 +5734,7 @@ Item {
               Column {
                 width: parent.width
                 spacing: 4
-                Text { text: root.tr("fieldCwd"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldCwd"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   width: parent.width
                   placeholderText: root.tr("fieldCwdPlaceholder")
@@ -5766,7 +5767,7 @@ Item {
               width: parent.width
               spacing: 4
               visible: root.formItemType === "url" && !root.formEditingNote
-              Text { text: root.tr("fieldUrl"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("fieldUrl"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
               TextField {
                 width: parent.width
                 placeholderText: "https://..."
@@ -5780,7 +5781,7 @@ Item {
               width: parent.width
               spacing: 4
               visible: !root.formEditingNote
-              Text { text: root.tr("fieldSpace"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("fieldSpace"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
               Flow {
                 width: parent.width
@@ -5803,7 +5804,7 @@ Item {
             Column {
               width: parent.width
               spacing: 4
-              Text { text: root.tr("fieldCategory"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("fieldCategory"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
               Flow {
                 width: parent.width
@@ -5835,7 +5836,7 @@ Item {
                   width: parent.width
                   elide: Text.ElideRight
                   text: root.tr("fieldPinOrbit")
-                  color: Color.muted
+                  color: Commons.Color.muted
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
@@ -5869,7 +5870,7 @@ Item {
                       width: parent.width
                       elide: Text.ElideRight
                       text: root.tr("fieldBadge")
-                      color: Color.muted
+                      color: Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -5889,7 +5890,7 @@ Item {
                       width: parent.width
                       elide: Text.ElideRight
                       text: root.tr("fieldCustomIcon")
-                      color: Color.muted
+                      color: Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -5915,7 +5916,7 @@ Item {
             Column {
               width: parent.width
               spacing: 4
-              Text { text: root.tr("fieldColorAccent"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("fieldColorAccent"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
               Row {
                 spacing: Style.space(8)
@@ -5985,7 +5986,7 @@ Item {
           height: catModalCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -6009,7 +6010,7 @@ Item {
             Column {
               width: parent.width
               spacing: 4
-              Text { text: root.tr("fieldCategoryType"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("fieldCategoryType"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
               Row {
                 spacing: Style.space(6)
@@ -6050,7 +6051,7 @@ Item {
               Column {
                 width: parent.width - Style.space(90)
                 spacing: 4
-                Text { text: root.tr("fieldCategoryName"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldCategoryName"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   id: catNameInput
                   width: parent.width
@@ -6063,7 +6064,7 @@ Item {
               Column {
                 width: Style.space(80)
                 spacing: 4
-                Text { text: root.tr("fieldIcon"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldIcon"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   width: parent.width
                   placeholderText: "󰉋"
@@ -6081,7 +6082,7 @@ Item {
 
               Text {
                 text: root.formCategoryType === "github" ? root.tr("fieldFeedUrlGithub") : root.tr("fieldFeedUrlRss")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6099,7 +6100,7 @@ Item {
                 width: parent.width
                 spacing: 4
 
-                Text { text: root.tr("fieldGithubMode"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldGithubMode"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
                 Flow {
                   width: parent.width
@@ -6133,7 +6134,7 @@ Item {
               }
 
               // Quick Feed Presets
-              Text { text: root.tr("feedPresetsLabel"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("feedPresetsLabel"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
               Flow {
                 width: parent.width
@@ -6174,7 +6175,7 @@ Item {
             Column {
               width: parent.width
               spacing: 4
-              Text { text: root.tr("fieldCategoryColor"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+              Text { text: root.tr("fieldCategoryColor"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
 
               Row {
                 spacing: Style.space(8)
@@ -6207,7 +6208,7 @@ Item {
                 visible: root.formCategoryId !== ""
                 text: root.tr("btnDeleteCategory")
                 bordered: true
-                foreground: Color.urgent
+                foreground: Commons.Color.urgent
                 onClicked: {
                   var cid = root.formCategoryId
                   root.activeModal = ""
@@ -6241,7 +6242,7 @@ Item {
           height: spaceModalCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -6268,7 +6269,7 @@ Item {
               Column {
                 width: parent.width - Style.space(90)
                 spacing: 4
-                Text { text: root.tr("fieldSpaceName"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldSpaceName"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   id: spaceNameInput
                   width: parent.width
@@ -6281,7 +6282,7 @@ Item {
               Column {
                 width: Style.space(80)
                 spacing: 4
-                Text { text: root.tr("fieldIcon"); color: Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
+                Text { text: root.tr("fieldIcon"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
                 TextField {
                   width: parent.width
                   placeholderText: "󰀻"
@@ -6296,7 +6297,7 @@ Item {
               spacing: 4
               Text {
                 text: root.tr("fieldZenSpace")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6310,7 +6311,7 @@ Item {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 text: root.tr("fieldZenSpaceHint")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 lineHeight: 1.2
@@ -6325,7 +6326,7 @@ Item {
                 visible: root.formSpaceId !== "" && root.data.spaces.length > 1
                 text: root.tr("btnDeleteSpace")
                 bordered: true
-                foreground: Color.urgent
+                foreground: Commons.Color.urgent
                 onClicked: {
                   var sid = root.formSpaceId
                   root.activeModal = ""
@@ -6359,7 +6360,7 @@ Item {
           height: importModalCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -6381,7 +6382,7 @@ Item {
 
             Text {
               text: root.tr("modalImportSubtitle")
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
@@ -6420,7 +6421,7 @@ Item {
                 anchors.centerIn: parent
                 visible: root.scanningBookmarks
                 text: root.tr("scanningBookmarksText")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
               }
@@ -6429,7 +6430,7 @@ Item {
                 anchors.centerIn: parent
                 visible: !root.scanningBookmarks && root.bookmarkSources.length === 0
                 text: root.tr("noBookmarksFoundText")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
               }
@@ -6465,7 +6466,7 @@ Item {
 
                     Text {
                       text: isChecked ? "☑" : "☐"
-                      color: isChecked ? root.roleColor("green") : Color.muted
+                      color: isChecked ? root.roleColor("green") : Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.body
                     }
@@ -6481,7 +6482,7 @@ Item {
 
                     Text {
                       text: "(" + modelData.count + " " + root.tr("linksCountSuffix") + ")"
-                      color: Color.muted
+                      color: Commons.Color.muted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
@@ -6556,7 +6557,7 @@ Item {
               width: parent.width
               wrapMode: Text.WordWrap
               text: root.tr("modalShortcutSubtitle")
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               lineHeight: 1.25
@@ -6567,7 +6568,7 @@ Item {
               spacing: Style.space(6)
               Text {
                 text: root.tr("fieldShortcutCombo")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6585,7 +6586,7 @@ Item {
               spacing: Style.space(8)
               Text {
                 text: root.tr("shortcutPresetsLabel")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6662,7 +6663,7 @@ Item {
               spacing: Style.space(6)
               Text {
                 text: root.tr("shortcutNoteLabel")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6730,7 +6731,7 @@ Item {
           height: noteFoldersCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -6757,7 +6758,7 @@ Item {
               spacing: 4
               Text {
                 text: root.tr("notesWriteRootField")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6773,7 +6774,7 @@ Item {
 
             Text {
               text: root.tr("notesExtraRootField")
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
             }
@@ -6880,7 +6881,7 @@ Item {
           height: noteRenameCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -6905,7 +6906,7 @@ Item {
               elide: Text.ElideRight
               textFormat: Text.PlainText
               text: root.formNoteTitle
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
@@ -6915,7 +6916,7 @@ Item {
               spacing: 4
               Text {
                 text: root.tr("notesFilenameField")
-                color: Color.muted
+                color: Commons.Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
@@ -6957,7 +6958,7 @@ Item {
           height: noteTrashCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
-          color: Color.popups.background
+          color: Commons.Color.popups.background
           borderSpec: root.borderSpec
           padding: Style.space(18)
 
@@ -6984,7 +6985,7 @@ Item {
               width: parent.width
               wrapMode: Text.WordWrap
               text: root.tr("notesTrashConfirm")
-              color: Color.muted
+              color: Commons.Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
             }

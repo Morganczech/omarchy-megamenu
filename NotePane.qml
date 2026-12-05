@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 Item {
@@ -305,7 +306,7 @@ Item {
               text: "󰐃"
               color: noteRow.pinned
                 ? noteRow.rowAccent
-                : (pinButton.containsMouse ? pane.foreground : Color.muted)
+                : (pinButton.containsMouse ? pane.foreground : Commons.Color.muted)
               font.family: pane.fontFamily
               font.pixelSize: Style.font.body
             }
@@ -409,7 +410,7 @@ Item {
               if (!pane.findMatches.length) return pane.tr("noteFindNone")
               return pane.tr("noteFindCount").replace("%1", String(pane.findIndex + 1)).replace("%2", String(pane.findMatches.length))
             }
-            color: Color.muted
+            color: Commons.Color.muted
             font.family: pane.fontFamily
             font.pixelSize: Style.font.caption
             elide: Text.ElideRight
@@ -465,7 +466,7 @@ Item {
           readOnly: pane.readOnly
           color: pane.foreground
           placeholderText: pane.readOnlyMessage
-          placeholderTextColor: Color.muted
+          placeholderTextColor: Commons.Color.muted
           selectionColor: pane.roleColorFor ? Util.alpha(pane.roleColorFor("green"), 0.35) : Util.alpha(pane.foreground, 0.25)
           selectedTextColor: pane.foreground
           font.family: pane.fontFamily
