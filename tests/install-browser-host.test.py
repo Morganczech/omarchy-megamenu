@@ -33,7 +33,7 @@ class InstallBrowserHostTest(unittest.TestCase):
         payload = json.loads(completed.stdout) if completed.stdout.strip() else {}
         return completed.returncode, payload
 
-    def test_register_updates_ours_and_refuses_foreign_registration(self):
+    def test_register_accepts_ours_and_refuses_foreign_registration(self):
         code, payload = self.run_host("--firefox-only", "--json")
         self.assertEqual(code, 0, payload)
         self.assertTrue(payload["registered"])
@@ -94,52 +94,78 @@ class InstallBrowserHostTest(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_update_rewrites_the_verified_file(self):
+    def test_register_leaves_existing_manifest_untouched(self):
         code, payload = self.run_host("--firefox-only", "--json")
         self.assertEqual(code, 0, payload)
-        module = self.load_module()
-        manifest = json.loads(self.firefox.read_text(encoding="utf-8"))
-        real_open = module.os.open
-
-        def open_then_swap(path, flags, *args, **kwargs):
-            fd = real_open(path, flags, *args, **kwargs)
-            if path == str(self.firefox) and flags & os.O_RDWR:
-                parked = str(self.firefox) + ".parked"
-                os.rename(path, parked)
-                self.firefox.write_text('{"name":"other","path":"/tmp/not-ours.py"}\n', encoding="utf-8")
-                open_then_swap.parked = parked
-            return fd
-
-        with mock.patch.object(module.os, "open", side_effect=open_then_swap), \
-                mock.patch.object(module.os, "replace", side_effect=AssertionError("replace")):
-            result = module.write_json(str(self.firefox), manifest, False, quiet=True)
-        self.assertEqual(result, str(self.firefox))
-        self.assertEqual(json.loads(self.firefox.read_text(encoding="utf-8"))["name"], "other")
-        parked = json.loads(Path(open_then_swap.parked).read_text(encoding="utf-8"))
-        self.assertEqual(parked["path"], manifest["path"])
-
-    def test_remove_stops_when_the_directory_entry_changes(self):
+        original = self.firefox.stat()
         code, payload = self.run_host("--firefox-only", "--json")
         self.assertEqual(code, 0, payload)
+        self.assertEqual(self.firefox.stat().st_ctime_ns, original.st_ctime_ns)
+
+        customized = json.loads(self.firefox.read_text())
+        customized["allowed_extensions"].append("user@example.com")
+        self.firefox.write_text(json.dumps(customized))
+        for args in ((), ("--remove",)):
+            code, payload = self.run_host("--firefox-only", "--json", *args)
+            self.assertEqual(code, 1, payload)
+            self.assertEqual(json.loads(self.firefox.read_text()), customized)
+
+    def test_register_refuses_manifest_created_during_install(self):
+        self.firefox.parent.mkdir(parents=True)
         module = self.load_module()
-        host_path = json.loads(self.firefox.read_text(encoding="utf-8"))["path"]
+        manifest = module.firefox_manifest("/tmp/host.py")
+        rename = module._rename_noreplace
         foreign = '{"name":"other","path":"/tmp/not-ours.py"}\n'
-        real_stat = module.os.stat
 
-        def swap_then_stat(path, *args, **kwargs):
-            if kwargs.get("dir_fd") is not None:
-                module.os.stat = real_stat
-                os.unlink(self.firefox)
-                self.firefox.write_text(foreign, encoding="utf-8")
-            return real_stat(path, *args, **kwargs)
+        def create_then_rename(src, dest):
+            self.firefox.write_text(foreign)
+            return rename(src, dest)
 
-        module.os.stat = swap_then_stat
-        try:
-            outcome = module.remove_path(str(self.firefox), False, host_path, quiet=True)
-        finally:
-            module.os.stat = real_stat
-        self.assertEqual(outcome, "foreign")
-        self.assertEqual(self.firefox.read_text(encoding="utf-8"), foreign)
+        with mock.patch.object(module, "_rename_noreplace", side_effect=create_then_rename):
+            result = module.write_json(str(self.firefox), manifest, False, quiet=True)
+        self.assertIsNone(result)
+        self.assertEqual(self.firefox.read_text(), foreign)
+        self.assertEqual(list(self.firefox.parent.iterdir()), [self.firefox])
+
+    def test_remove_preserves_manifest_swapped_before_removal(self):
+        for concurrent in (False, True):
+            with self.subTest(concurrent=concurrent):
+                self.firefox.unlink(missing_ok=True)
+                code, payload = self.run_host("--firefox-only", "--json")
+                self.assertEqual(code, 0, payload)
+                module = self.load_module()
+                host_path = json.loads(self.firefox.read_text())["path"]
+                foreign = '{"name":"other","path":"/tmp/not-ours.py"}\n'
+                rename = module._rename_noreplace
+
+                def swap_then_rename(src, dest, src_fd, dst_fd):
+                    if src_fd != parent_fd:
+                        return rename(src, dest, src_fd, dst_fd)
+                    replacement = self.firefox.with_suffix(".replacement")
+                    replacement.write_text(foreign)
+                    replacement.replace(self.firefox)
+                    rename(src, dest, src_fd, dst_fd)
+                    if concurrent:
+                        self.firefox.write_text("new registration")
+
+                def capture_parent(src, dest, src_fd, dst_fd):
+                    nonlocal parent_fd
+                    if parent_fd is None:
+                        parent_fd = src_fd
+                    return swap_then_rename(src, dest, src_fd, dst_fd)
+
+                parent_fd = None
+                with mock.patch.object(module, "_rename_noreplace", side_effect=capture_parent):
+                    outcome = module.remove_path(str(self.firefox), False, host_path, quiet=True)
+                self.assertEqual(outcome, "foreign")
+                backups = list(self.firefox.parent.glob(".megamenu-*/" + HOST))
+                if concurrent:
+                    self.assertEqual(self.firefox.read_text(), "new registration")
+                    self.assertEqual(len(backups), 1)
+                    self.assertEqual(backups[0].read_text(), foreign)
+                else:
+                    self.assertEqual(self.firefox.read_text(), foreign)
+                    self.assertEqual(backups, [])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import ctypes
 import errno
 import json
 import os
+import secrets
 import stat
 import sys
 
@@ -74,7 +75,7 @@ def firefox_manifest(host_path):
     }
 
 
-def _rename_noreplace(src, dst):
+def _rename_noreplace(src, dst, src_fd=AT_FDCWD, dst_fd=AT_FDCWD):
     libc = ctypes.CDLL(None, use_errno=True)
     try:
         renameat2 = libc.renameat2
@@ -83,32 +84,31 @@ def _rename_noreplace(src, dst):
     renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
                          ctypes.c_char_p, ctypes.c_uint]
     renameat2.restype = ctypes.c_int
-    if renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst), RENAME_NOREPLACE) != 0:
+    if renameat2(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), RENAME_NOREPLACE) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), dst)
 
 
-def _regular_file(path):
+def read_manifest(path, dir_fd=None):
+    """Return a JSON object, None for absence, or False for an invalid manifest."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
+        fd = os.open(path, flags, dir_fd=dir_fd)
     except FileNotFoundError:
-        return False
-
-
-def read_manifest(path):
-    """Return the JSON object, None when absent, or False when it is not a regular file we can trust."""
-    if not os.path.lexists(path):
         return None
-    if not _regular_file(path):
+    except OSError:
         return False
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, json.JSONDecodeError, UnicodeError):
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return False
+            raw = handle.read(65537)
+            if len(raw) > 65536:
+                return False
+            data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
         return False
-    if not isinstance(data, dict):
-        return False
-    return data
+    return data if isinstance(data, dict) else False
 
 
 def same_host(existing, host_path):
@@ -132,174 +132,87 @@ def registration_state(path, host_path):
     return "ours"
 
 
-def _read_fd(fd):
-    os.lseek(fd, 0, os.SEEK_SET)
-    chunks = []
-    while True:
-        block = os.read(fd, 65536)
-        if not block:
-            break
-        chunks.append(block)
-    return b"".join(chunks)
-
-
-def _fd_is_ours(fd, host_path):
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        return False
-    try:
-        data = json.loads(_read_fd(fd).decode("utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError):
-        return False
-    return same_host(data, host_path)
-
-
-def _write_fd(fd, raw):
-    os.lseek(fd, 0, os.SEEK_SET)
-    offset = 0
-    while offset < len(raw):
-        wrote = os.write(fd, raw[offset:])
-        if wrote <= 0:
-            raise OSError("short write")
-        offset += wrote
-    os.ftruncate(fd, len(raw))
-    os.fsync(fd)
-    os.fchmod(fd, 0o644)
-
-
-def _rewrite_ours(path, payload, host_path):
-    """Update the inode just verified. A name swapped in afterwards stays untouched."""
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return "absent"
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.EISDIR):
-            return "foreign"
-        raise
-    try:
-        if not _fd_is_ours(fd, host_path):
-            return "foreign"
-        raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
-        _write_fd(fd, raw)
-        return "ours"
-    finally:
-        os.close(fd)
-
-
-def _refuse(path, quiet):
-    if not quiet:
-        print(f"refusing to replace existing registration {path}", file=sys.stderr)
-
-
 def write_json(path, payload, dry_run, quiet=False):
     expanded = os.path.expanduser(path)
-    host_path = payload.get("path") or ""
-    if dry_run:
-        if registration_state(expanded, host_path) == "foreign":
-            _refuse(expanded, quiet)
-            return None
-        if not quiet:
-            print(f"would write {expanded}")
-        return expanded
-    os.makedirs(os.path.dirname(expanded), exist_ok=True)
-    tmp = expanded + ".tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        fd = os.open(tmp, flags, 0o644)
-    except FileExistsError:
-        if not _regular_file(tmp):
-            _refuse(tmp, quiet)
-            return None
-        os.unlink(tmp)
-        fd = os.open(tmp, flags, 0o644)
-    published = False
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, 0o644)
-        try:
-            _rename_noreplace(tmp, expanded)
-            tmp = None
-            published = True
-        except FileExistsError:
-            # The name exists. Rewrite the inode opened below, never the path
-            # after a separate ownership check.
-            outcome = _rewrite_ours(expanded, payload, host_path)
-            if outcome == "absent":
-                try:
-                    _rename_noreplace(tmp, expanded)
-                    tmp = None
-                    published = True
-                except FileExistsError:
-                    outcome = _rewrite_ours(expanded, payload, host_path)
-            if outcome == "ours":
-                published = True
-            elif not published:
-                _refuse(expanded, quiet)
-                return None
-    finally:
-        if tmp is not None:
+    existing = read_manifest(expanded)
+    if existing is None and not dry_run:
+        os.makedirs(os.path.dirname(expanded), exist_ok=True)
+        tmp = expanded + "." + secrets.token_hex(16) + ".tmp"
+        with open(tmp, "x", encoding="utf-8") as handle:
             try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
+                json.dump(payload, handle, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fchmod(handle.fileno(), 0o644)
+                os.fsync(handle.fileno())
+                _rename_noreplace(tmp, expanded)
+                tmp = None
+                existing = payload
+            except FileExistsError:
+                existing = read_manifest(expanded)
+            finally:
+                if tmp is not None:
+                    os.unlink(tmp)
+    if existing != payload and not (dry_run and existing is None):
+        if not quiet:
+            print(f"refusing to replace existing registration {expanded}", file=sys.stderr)
+        return None
     if not quiet:
-        print(f"wrote {expanded}")
+        print(f"{'would register' if dry_run else 'registered'} {expanded}")
     return expanded
 
 
 def remove_path(path, dry_run, host_path, quiet=False):
     expanded = os.path.expanduser(path)
+    expected = (firefox_manifest(host_path), chrome_manifest(host_path, extension_id()))
+    existing = read_manifest(expanded)
+    if existing is None:
+        return "absent"
+    if existing not in expected:
+        if not quiet:
+            print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
+        return "foreign"
     if dry_run:
-        state = registration_state(expanded, host_path)
-        if state == "absent":
-            return "absent"
-        if state == "foreign":
-            if not quiet:
-                print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
-            return "foreign"
         if not quiet:
             print(f"would remove {expanded}")
         return "removed"
-    parent = os.path.dirname(expanded) or "."
+
+    parent = os.path.dirname(expanded)
     name = os.path.basename(expanded)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
     try:
-        dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        dir_fd = os.open(parent, flags)
     except FileNotFoundError:
         return "absent"
+    quarantine = ".megamenu-" + secrets.token_hex(16)
     try:
+        os.mkdir(quarantine, mode=0o700, dir_fd=dir_fd)
+        quarantine_fd = os.open(quarantine, flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+        restore = False
         try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
-        except FileNotFoundError:
-            return "absent"
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.EISDIR):
-                if not quiet:
-                    print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
-                return "foreign"
-            raise
-        try:
-            if not _fd_is_ours(fd, host_path):
-                if not quiet:
-                    print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
-                return "foreign"
-            ident = os.fstat(fd)
             try:
-                current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                _rename_noreplace(name, name, dir_fd, quarantine_fd)
             except FileNotFoundError:
                 return "absent"
-            if (current.st_dev, current.st_ino) != (ident.st_dev, ident.st_ino) or not stat.S_ISREG(current.st_mode):
-                if not quiet:
-                    print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
-                return "foreign"
-            os.unlink(name, dir_fd=dir_fd)
-            return "removed"
+            restore = True
+            if read_manifest(name, quarantine_fd) == existing:
+                os.unlink(name, dir_fd=quarantine_fd)
+                restore = False
+                return "removed"
+            return "foreign"
         finally:
-            os.close(fd)
+            try:
+                if restore:
+                    try:
+                        _rename_noreplace(name, name, quarantine_fd, dir_fd)
+                        restore = False
+                    except FileExistsError:
+                        # Keep both registrations if the original name is occupied.
+                        print(f"preserved registration at {parent}/{quarantine}/{name}", file=sys.stderr)
+            finally:
+                os.close(quarantine_fd)
+                if not restore:
+                    os.rmdir(quarantine, dir_fd=dir_fd)
     finally:
         os.close(dir_fd)
 
