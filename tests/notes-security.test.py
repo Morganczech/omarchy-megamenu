@@ -78,7 +78,8 @@ class NotesSecurityTest(unittest.TestCase):
                                     mock.patch.object(notes.os, "open", side_effect=open_component):
                                 result = notes.handle({"cmd": command, "path": str(source),
                                                        "roots": [str(root)], "body": "saved",
-                                                       "filename": "renamed.md"})
+                                                       "filename": "renamed.md",
+                                                       "expectedMtime": int(source.stat().st_mtime)})
                             self.assertEqual(result["ok"], stage != "before_open", result)
                             self.assertEqual(victim.read_text(), "outside secret")
                             self.assertFalse((victim_parent / "renamed.md").exists())
@@ -255,7 +256,7 @@ class NotesSecurityTest(unittest.TestCase):
             return replace(src, dest, **kwargs)
 
         with mock.patch.object(notes.os, "replace", side_effect=remove_then_replace):
-            result = self.request("write", body="new")
+            result = self.request("write", body="new", expectedMtime=int(self.note.stat().st_mtime))
         self.assertFalse(result["ok"])
         self.assertEqual(self.note.read_text(), "# Original\n")
         self.assertFalse(list(self.parent.glob(".meganote-*")))

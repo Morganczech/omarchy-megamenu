@@ -6,10 +6,15 @@ browsers at scripts/native-host.py next to this file and allows the
 extension id pinned in extension/manifest.json.
 """
 
+import ctypes
+import errno
 import json
 import os
 import stat
 import sys
+
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1
 
 HOST_NAME = "gruut.megamenu"
 GECKO_ID = "megamenu@gruut"
@@ -69,32 +74,129 @@ def firefox_manifest(host_path):
     }
 
 
+def _rename_noreplace(src, dst):
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        renameat2 = libc.renameat2
+    except AttributeError:
+        raise OSError(errno.ENOSYS, "atomic no-replace rename is unavailable") from None
+    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                         ctypes.c_char_p, ctypes.c_uint]
+    renameat2.restype = ctypes.c_int
+    if renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst), RENAME_NOREPLACE) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), dst)
+
+
+def _regular_file(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def read_manifest(path):
+    """Return the JSON object, None when absent, or False when it is not a regular file we can trust."""
+    if not os.path.lexists(path):
+        return None
+    if not _regular_file(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    return data
+
+
+def same_host(existing, host_path):
+    if not isinstance(existing, dict) or existing.get("name") != HOST_NAME:
+        return False
+    recorded = existing.get("path")
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    try:
+        return os.path.realpath(recorded) == os.path.realpath(host_path)
+    except OSError:
+        return False
+
+
+def registration_state(path, host_path):
+    existing = read_manifest(path)
+    if existing is None:
+        return "absent"
+    if existing is False or not same_host(existing, host_path):
+        return "foreign"
+    return "ours"
+
+
 def write_json(path, payload, dry_run, quiet=False):
     expanded = os.path.expanduser(path)
+    host_path = payload.get("path") or ""
+    state = registration_state(expanded, host_path)
+    if state == "foreign":
+        if not quiet:
+            print(f"refusing to replace existing registration {expanded}", file=sys.stderr)
+        return None
     if dry_run:
         if not quiet:
             print(f"would write {expanded}")
         return expanded
     os.makedirs(os.path.dirname(expanded), exist_ok=True)
     tmp = expanded + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-        handle.write("\n")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, expanded)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(tmp, flags, 0o644)
+    except FileExistsError:
+        if not _regular_file(tmp):
+            print(f"refusing to replace existing registration {tmp}", file=sys.stderr)
+            return None
+        os.unlink(tmp)
+        fd = os.open(tmp, flags, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o644)
+        try:
+            _rename_noreplace(tmp, expanded)
+        except FileExistsError:
+            # Created between the check and the rename. Replace only our own host.
+            if registration_state(expanded, host_path) != "ours":
+                print(f"refusing to replace existing registration {expanded}", file=sys.stderr)
+                return None
+            os.replace(tmp, expanded)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
     if not quiet:
         print(f"wrote {expanded}")
     return expanded
 
 
-def remove_path(path, dry_run):
+def remove_path(path, dry_run, host_path, quiet=False):
     expanded = os.path.expanduser(path)
+    state = registration_state(expanded, host_path)
+    if state == "absent":
+        return "absent"
+    if state == "foreign":
+        if not quiet:
+            print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
+        return "foreign"
     if dry_run:
-        print(f"would remove {expanded}")
-        return
-    if os.path.isfile(expanded):
-        os.remove(expanded)
-        print(f"removed {expanded}")
+        if not quiet:
+            print(f"would remove {expanded}")
+        return "removed"
+    os.remove(expanded)
+    return "removed"
 
 
 def target_dirs():
@@ -116,8 +218,9 @@ def host_manifest_paths(directories):
     return [os.path.expanduser(os.path.join(directory, filename)) for directory in directories]
 
 
-def registered_paths(directories):
-    return [path for path in host_manifest_paths(directories) if os.path.isfile(path)]
+def registered_paths(directories, host_path):
+    return [path for path in host_manifest_paths(directories)
+            if registration_state(path, host_path) == "ours"]
 
 
 def emit(payload, json_mode):
@@ -155,50 +258,82 @@ def main():
         chrome_dirs = []
     filename = HOST_NAME + ".json"
 
+    firefox_manifest_path = os.path.expanduser("~/.mozilla/native-messaging-hosts/" + filename)
+
+    def firefox_registered():
+        return registration_state(firefox_manifest_path, host_path) == "ours"
+
     if status_only:
-        found = registered_paths(firefox_dirs if firefox_only else chrome_dirs + firefox_dirs)
+        found = registered_paths(firefox_dirs if firefox_only else chrome_dirs + firefox_dirs, host_path)
         emit({
             "ok": True,
-            "registered": os.path.isfile(os.path.expanduser(
-                "~/.mozilla/native-messaging-hosts/" + filename
-            )),
+            "registered": firefox_registered(),
             "paths": found,
         }, json_mode)
         return 0
 
     if remove:
         removed = []
+        refused = []
         for directory in chrome_dirs + firefox_dirs:
             path = os.path.join(directory, filename)
-            if dry_run:
-                print(f"would remove {os.path.expanduser(path)}")
-                continue
-            if os.path.isfile(os.path.expanduser(path)):
-                remove_path(path, False)
-                removed.append(os.path.expanduser(path))
-        emit({"ok": True, "removed": removed, "registered": False}, json_mode)
+            outcome = remove_path(path, dry_run, host_path, quiet=json_mode)
+            expanded = os.path.expanduser(path)
+            if outcome == "removed" and not dry_run:
+                removed.append(expanded)
+            elif outcome == "foreign":
+                refused.append(expanded)
+        if refused:
+            emit({
+                "ok": False,
+                "error": "Refusing to remove an existing browser host registration",
+                "removed": removed,
+                "refused": refused,
+                "registered": firefox_registered(),
+            }, json_mode)
+            return 1
+        emit({"ok": True, "removed": removed, "registered": firefox_registered()}, json_mode)
         return 0
 
     if not firefox_only and not chrome_dirs and not json_mode:
         print("No Chromium-based browser config found. Chrome, Chromium, Brave, Edge, and Vivaldi will be skipped until one of them has been started.", file=sys.stderr)
 
     wrote = []
+    refused = []
+
+    def record(result, directory):
+        if result:
+            wrote.append(result)
+        else:
+            refused.append(os.path.expanduser(os.path.join(directory, filename)))
+
     if chrome_dirs:
         ext_id = extension_id()
         for directory in chrome_dirs:
-            wrote.append(write_json(
+            record(write_json(
                 os.path.join(directory, filename),
                 chrome_manifest(host_path, ext_id),
                 dry_run,
                 quiet=json_mode,
-            ))
+            ), directory)
     for directory in firefox_dirs:
-        wrote.append(write_json(
+        record(write_json(
             os.path.join(directory, filename),
             firefox_manifest(host_path),
             dry_run,
             quiet=json_mode,
-        ))
+        ), directory)
+
+    if refused:
+        emit({
+            "ok": False,
+            "error": "Refusing to replace an existing browser host registration",
+            "refused": refused,
+            "wrote": [] if dry_run else wrote,
+            "registered": firefox_registered(),
+            "geckoId": GECKO_ID,
+        }, json_mode)
+        return 1
 
     if json_mode:
         emit({

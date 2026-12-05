@@ -277,11 +277,27 @@ def _write(request):
     text = body
     if frontmatter:
         text = frontmatter + ("" if frontmatter.endswith("\n") else "\n") + body
+    # create replaces nothing: a file that appeared after the last scan keeps
+    # its contents. An update replaces only the revision the editor last read.
+    create = request.get("create") is True
     parent_fd = None
     tmp = None
     try:
         parent_fd = _open_parent(path)
         # All subsequent operations use this descriptor, never the mutable path.
+        name = os.path.basename(path)
+        if not create:
+            expected = request.get("expectedMtime")
+            if isinstance(expected, bool) or not isinstance(expected, (int, float)):
+                return {"ok": False, "error": "conflict"}
+            try:
+                current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return {"ok": False, "error": "missing"}
+            if not stat.S_ISREG(current.st_mode):
+                return {"ok": False, "error": "unreadable"}
+            if int(current.st_mtime) != int(expected):
+                return {"ok": False, "error": "conflict", "mtime": int(current.st_mtime)}
         for attempt in range(100):
             candidate = ".meganote-" + secrets.token_hex(16)
             try:
@@ -298,8 +314,13 @@ def _write(request):
             handle.flush()
             os.fsync(handle.fileno())
             mtime = int(os.fstat(handle.fileno()).st_mtime)
-        os.replace(tmp, os.path.basename(path), src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        if create:
+            _rename_noreplace(parent_fd, tmp, name)
+        else:
+            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         tmp = None
+    except FileExistsError:
+        return {"ok": False, "error": "exists"}
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
     finally:

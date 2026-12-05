@@ -62,6 +62,11 @@ Item {
   property var appIconIndex: ({})
   property var pendingAppIconIndex: ({})
   property var omarchyMenuEntries: []
+  property bool defaultMenuSettled: false
+  property bool userMenuSettled: false
+  property string defaultMenuText: ""
+  property string userMenuText: ""
+  property int menuGuardSerial: 0
   property string payloadLanguageOverride: ""
 
   // Localization state
@@ -291,7 +296,10 @@ Item {
     for (var note of root.notesModel) rows.push({key: "note:" + note.path, label: note.title})
     var apps = Storage.searchDesktopEntries(DesktopEntries.applications ? DesktopEntries.applications.values : [], "", root.hiddenDesktopIds, 10000)
     for (var app of apps) rows.push({key: "app:" + app.id, label: app.name})
-    for (var action of root.omarchyMenuEntries) rows.push({key: "omarchy:" + action.id, label: action.label})
+    for (var action of root.omarchyMenuEntries) {
+      if (!Storage.omarchyEntryAvailable(action)) continue
+      rows.push({key: "omarchy:" + action.id, label: action.label})
+    }
     return rows.sort(function(a,b) { return a.label.localeCompare(b.label) })
   }
   onNoteFilesChanged: { noteIndex.lastSnapshot = ""; noteIndex.refresh() }
@@ -477,6 +485,9 @@ Item {
       var entries = root.omarchyMenuEntries || []
       for (var i = 0; i < entries.length; i++) {
         if (entries[i].id === menuId) {
+          // Stock menu rows with a failing when: or a true disabled: stay hidden
+          // and cannot be run. Search used to drop those guards and exec anyway.
+          if (!Storage.omarchyEntryAvailable(entries[i])) return
           if (entries[i].action) {
             Util.execDetached(entries[i].action)
             return
@@ -536,6 +547,7 @@ Item {
     if (root.dirReady) dataFile.reload()
     else root.refreshLiveFeeds(false, "")
     root.refreshBrowserHostStatus()
+    root.evaluateOmarchyGuards()
     root.ensureSelectedValid()
     // A pending new note keeps focus for the editor (or the folder field).
     if (!root.pendingNewNote) {
@@ -910,6 +922,7 @@ Item {
     var path = String(draft.path || "")
     var roots = root.noteWriteRoots()
     var frontmatter = String(draft.frontmatter || "")
+    var creating = !path
     if (!path) {
       var writeRoot = String(notes.writeRoot || "")
       if (!writeRoot.trim()) {
@@ -926,6 +939,14 @@ Item {
       if (done) done(false)
       return
     }
+    if (!creating) {
+      var info = root.noteFileInfo(path)
+      if (info.found && (Number(info.mtime) || 0) !== (Number(draft.mtime) || 0)) {
+        root.showStatus(root.tr("notesExternalChange"))
+        if (done) done(false)
+        return
+      }
+    }
     var writtenText = text
     var token = root.noteDraftToken
     root.runNotes({
@@ -933,10 +954,32 @@ Item {
       path: path,
       roots: roots,
       frontmatter: frontmatter,
-      body: text
+      body: text,
+      create: creating,
+      expectedMtime: creating ? 0 : (Number(draft.mtime) || 0)
     }, function (res) {
       if (!res || !res.ok) {
-        root.showStatus(root.tr("notesSaveFailed"))
+        var err = res && res.error ? String(res.error) : ""
+        if (err === "conflict") {
+          root.showStatus(root.tr("notesExternalChange"))
+          root.scanNotes()
+        } else if (err === "exists") {
+          root.showStatus(root.tr("notesFileExists"))
+          root.scanNotes()
+        } else if (err === "missing") {
+          root.noteDraftToken = root.noteDraftToken + 1
+          root.noteReadOnly = false
+          root.noteDraft = {
+            path: "",
+            text: text,
+            frontmatter: frontmatter,
+            mtime: 0,
+            dirty: true
+          }
+          root.showStatus(root.tr("notesFileGone"))
+        } else {
+          root.showStatus(root.tr("notesSaveFailed"))
+        }
         if (done) done(false)
         return
       }
@@ -2804,13 +2847,83 @@ Item {
     }
   }
 
+  function publishOmarchyMenu() {
+    if (!root.defaultMenuSettled || !root.userMenuSettled) return
+    var merged = Storage.mergeOmarchyMenus(root.defaultMenuText, root.userMenuText)
+    if (!merged) return
+    root.omarchyMenuEntries = merged
+    root.evaluateOmarchyGuards()
+  }
+
+  function evaluateOmarchyGuards() {
+    root.menuGuardSerial = root.menuGuardSerial + 1
+    menuGuardProc.serial = root.menuGuardSerial
+    root.omarchyMenuEntries = Storage.suspendOmarchyGuards(root.omarchyMenuEntries)
+    if (menuGuardProc.running) {
+      menuGuardProc.restart = true
+      return
+    }
+    var script = Storage.omarchyGuardScript(root.omarchyMenuEntries)
+    if (!script) return
+    menuGuardProc.command = ["bash", "-lc", script]
+    menuGuardProc.running = true
+  }
+
   FileView {
     id: omarchyMenuFile
     path: (root.omarchyPath || "/usr/share/omarchy") + "/default/omarchy/omarchy-menu.jsonc"
-    watchChanges: false
+    watchChanges: true
     printErrors: false
     onLoaded: {
-      root.omarchyMenuEntries = Storage.parseOmarchyMenuJsonc(omarchyMenuFile.text())
+      root.defaultMenuText = omarchyMenuFile.text()
+      root.defaultMenuSettled = true
+      root.publishOmarchyMenu()
+    }
+    onLoadFailed: {
+      root.defaultMenuSettled = true
+      root.publishOmarchyMenu()
+    }
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: userOmarchyMenuFile
+    path: root.homeDir + "/.config/omarchy/extensions/omarchy-menu.jsonc"
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      root.userMenuText = userOmarchyMenuFile.text()
+      root.userMenuSettled = true
+      root.publishOmarchyMenu()
+    }
+    onLoadFailed: {
+      root.userMenuText = ""
+      root.userMenuSettled = true
+      root.publishOmarchyMenu()
+    }
+    onFileChanged: reload()
+  }
+
+  Process {
+    id: menuGuardProc
+    property int serial: 0
+    property bool restart: false
+    running: false
+    stdout: StdioCollector {
+      id: menuGuardOut
+      waitForEnd: true
+    }
+    onExited: function(exitCode, exitStatus) {
+      var restart = menuGuardProc.restart
+      menuGuardProc.restart = false
+      if (restart || menuGuardProc.serial !== root.menuGuardSerial) {
+        Qt.callLater(function() { root.evaluateOmarchyGuards() })
+        return
+      }
+      if (exitCode !== 0 || exitStatus !== 0) return
+      var parsed = Storage.parseOmarchyGuardOutput(String(menuGuardOut.text || ""))
+      if (menuGuardProc.serial !== root.menuGuardSerial) return
+      root.omarchyMenuEntries = Storage.applyOmarchyGuardResults(root.omarchyMenuEntries, parsed)
     }
   }
 

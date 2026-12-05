@@ -78,6 +78,7 @@ class NotesHelperTest(unittest.TestCase):
             "roots": [self.root],
             "frontmatter": "---\ntitle: Old\n---",
             "body": "# Alpha\n",
+            "expectedMtime": int(os.stat(path).st_mtime),
         })
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
@@ -104,6 +105,9 @@ class NotesHelperTest(unittest.TestCase):
                     with open(victim, "w") as handle:
                         handle.write("keep")
                     path = os.path.join(parent, "finance.md")
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write("old\n")
+                    expected = int(os.stat(path).st_mtime)
                     target = root if component == "root" else parent
                     if component == "ancestor":
                         # Swap an ancestor above the configured root.
@@ -125,7 +129,10 @@ class NotesHelperTest(unittest.TestCase):
                             raise OSError("injected failure")
                         return original_replace(src, dst, **kwargs)
                     with mock.patch.object(notes, "_open_parent", side_effect=open_parent), mock.patch.object(notes.os, "replace", side_effect=replace):
-                        result = notes.handle({"cmd": "write", "roots": [root], "path": path, "body": "saved"})
+                        result = notes.handle({
+                            "cmd": "write", "roots": [root], "path": path, "body": "saved",
+                            "expectedMtime": expected,
+                        })
                     self.assertEqual(result["ok"], stage == "before_replace")
                     with open(victim) as handle:
                         self.assertEqual(handle.read(), "keep")
@@ -295,6 +302,40 @@ class NotesHelperTest(unittest.TestCase):
         self.assertIn(kept, paths)
         self.assertIn(fifo, [item["path"] for item in result["errors"]])
         self.assertFalse(result["truncated"])
+
+    def test_update_refuses_external_edit_and_create_refuses_existing_file(self):
+        path = os.path.join(self.root, "a.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("external\n")
+        stale = int(os.stat(path).st_mtime) - 10
+        conflict = notes.handle({
+            "cmd": "write", "path": path, "roots": [self.root], "body": "autosave\n",
+            "expectedMtime": stale,
+        })
+        self.assertEqual(conflict["error"], "conflict")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "external\n")
+        missing = notes.handle({
+            "cmd": "write", "path": os.path.join(self.root, "gone.md"), "roots": [self.root],
+            "body": "autosave\n", "expectedMtime": stale,
+        })
+        self.assertEqual(missing["error"], "missing")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "gone.md")))
+        occupied = notes.handle({
+            "cmd": "write", "path": path, "roots": [self.root], "body": "new note\n",
+            "create": True,
+        })
+        self.assertEqual(occupied["error"], "exists")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "external\n")
+        created = os.path.join(self.root, "fresh.md")
+        made = notes.handle({
+            "cmd": "write", "path": created, "roots": [self.root], "body": "fresh\n",
+            "create": True,
+        })
+        self.assertTrue(made["ok"], made)
+        with open(created, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "fresh\n")
 
 
 if __name__ == "__main__":
