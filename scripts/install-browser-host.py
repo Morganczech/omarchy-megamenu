@@ -14,6 +14,8 @@ import secrets
 import stat
 import sys
 
+from browser_host_state import data_path, enabled, set_enabled
+
 AT_FDCWD = -100
 RENAME_NOREPLACE = 1
 
@@ -75,7 +77,7 @@ def firefox_manifest(host_path):
     }
 
 
-def _rename_noreplace(src, dst, src_fd=AT_FDCWD, dst_fd=AT_FDCWD):
+def _rename_noreplace(src, dst):
     libc = ctypes.CDLL(None, use_errno=True)
     try:
         renameat2 = libc.renameat2
@@ -84,16 +86,16 @@ def _rename_noreplace(src, dst, src_fd=AT_FDCWD, dst_fd=AT_FDCWD):
     renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
                          ctypes.c_char_p, ctypes.c_uint]
     renameat2.restype = ctypes.c_int
-    if renameat2(src_fd, os.fsencode(src), dst_fd, os.fsencode(dst), RENAME_NOREPLACE) != 0:
+    if renameat2(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dst), RENAME_NOREPLACE) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), dst)
 
 
-def read_manifest(path, dir_fd=None):
+def read_manifest(path):
     """Return a JSON object, None for absence, or False for an invalid manifest."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
-        fd = os.open(path, flags, dir_fd=dir_fd)
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return None
     except OSError:
@@ -162,61 +164,6 @@ def write_json(path, payload, dry_run, quiet=False):
     return expanded
 
 
-def remove_path(path, dry_run, host_path, quiet=False):
-    expanded = os.path.expanduser(path)
-    expected = (firefox_manifest(host_path), chrome_manifest(host_path, extension_id()))
-    existing = read_manifest(expanded)
-    if existing is None:
-        return "absent"
-    if existing not in expected:
-        if not quiet:
-            print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
-        return "foreign"
-    if dry_run:
-        if not quiet:
-            print(f"would remove {expanded}")
-        return "removed"
-
-    parent = os.path.dirname(expanded)
-    name = os.path.basename(expanded)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-    try:
-        dir_fd = os.open(parent, flags)
-    except FileNotFoundError:
-        return "absent"
-    quarantine = ".megamenu-" + secrets.token_hex(16)
-    try:
-        os.mkdir(quarantine, mode=0o700, dir_fd=dir_fd)
-        quarantine_fd = os.open(quarantine, flags | os.O_NOFOLLOW, dir_fd=dir_fd)
-        restore = False
-        try:
-            try:
-                _rename_noreplace(name, name, dir_fd, quarantine_fd)
-            except FileNotFoundError:
-                return "absent"
-            restore = True
-            if read_manifest(name, quarantine_fd) == existing:
-                os.unlink(name, dir_fd=quarantine_fd)
-                restore = False
-                return "removed"
-            return "foreign"
-        finally:
-            try:
-                if restore:
-                    try:
-                        _rename_noreplace(name, name, quarantine_fd, dir_fd)
-                        restore = False
-                    except FileExistsError:
-                        # Keep both registrations if the original name is occupied.
-                        print(f"preserved registration at {parent}/{quarantine}/{name}", file=sys.stderr)
-            finally:
-                os.close(quarantine_fd)
-                if not restore:
-                    os.rmdir(quarantine, dir_fd=dir_fd)
-    finally:
-        os.close(dir_fd)
-
-
 def target_dirs():
     chrome_dirs = []
     for root in CHROME_ROOTS:
@@ -249,8 +196,10 @@ def emit(payload, json_mode):
         raise SystemExit(payload.get("error") or "Registration failed")
     for path in payload.get("wrote") or []:
         print(f"wrote {path}")
-    for path in payload.get("removed") or []:
-        print(f"removed {path}")
+    for path in payload.get("manualRemovalPaths") or []:
+        print(f"To remove this registration completely, review and remove it manually: {path}")
+    if "enabled" in payload:
+        print("Page saving is " + ("enabled." if payload["enabled"] else "disabled."))
     if "registered" in payload:
         state = "registered" if payload["registered"] else "not registered"
         print(f"Firefox host is {state}.")
@@ -259,7 +208,7 @@ def emit(payload, json_mode):
 def main():
     args = set(sys.argv[1:])
     dry_run = "--dry-run" in args
-    remove = "--remove" in args
+    disable = "--disable" in args or "--remove" in args
     firefox_only = "--firefox-only" in args
     json_mode = "--json" in args
     status_only = "--status" in args
@@ -267,7 +216,7 @@ def main():
     if not os.path.isfile(host_path):
         emit({"ok": False, "error": f"Missing host script: {host_path}"}, json_mode)
         return 1
-    if not dry_run and not remove and not status_only:
+    if not dry_run and not disable and not status_only:
         mode = os.stat(host_path).st_mode
         os.chmod(host_path, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
@@ -287,30 +236,19 @@ def main():
             "ok": True,
             "registered": firefox_registered(),
             "paths": found,
+            "enabled": enabled(data_path()),
         }, json_mode)
         return 0
 
-    if remove:
-        removed = []
-        refused = []
-        for directory in chrome_dirs + firefox_dirs:
-            path = os.path.join(directory, filename)
-            outcome = remove_path(path, dry_run, host_path, quiet=json_mode)
-            expanded = os.path.expanduser(path)
-            if outcome == "removed" and not dry_run:
-                removed.append(expanded)
-            elif outcome == "foreign":
-                refused.append(expanded)
-        if refused:
-            emit({
-                "ok": False,
-                "error": "Refusing to remove an existing browser host registration",
-                "removed": removed,
-                "refused": refused,
-                "registered": firefox_registered(),
-            }, json_mode)
-            return 1
-        emit({"ok": True, "removed": removed, "registered": firefox_registered()}, json_mode)
+    if disable:
+        if not dry_run:
+            set_enabled(False)
+        emit({
+            "ok": True,
+            "enabled": enabled(data_path()),
+            "registered": firefox_registered(),
+            "manualRemovalPaths": registered_paths(chrome_dirs + firefox_dirs, host_path),
+        }, json_mode)
         return 0
 
     if not firefox_only and not chrome_dirs and not json_mode:
@@ -353,10 +291,14 @@ def main():
         }, json_mode)
         return 1
 
+    if not dry_run:
+        set_enabled(True)
+
     if json_mode:
         emit({
             "ok": True,
-            "registered": True,
+            "enabled": enabled(data_path()),
+            "registered": firefox_registered(),
             "wrote": [] if dry_run else wrote,
             "geckoId": GECKO_ID,
         }, True)

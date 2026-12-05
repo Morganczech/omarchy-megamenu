@@ -7,7 +7,6 @@ allowed to translate an extension message into ~/.local/share/omarchy-megamenu/d
 Ids for the reading-list space match Storage.js.
 """
 
-import fcntl
 import html
 import json
 import os
@@ -17,6 +16,8 @@ import struct
 import sys
 import tempfile
 import time
+
+from browser_host_state import data_lock, data_path, enabled
 
 READING_SPACE_ID = "reading-list"
 READING_CATEGORY_ID = "cat-reading"
@@ -38,13 +39,6 @@ class HostError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-def data_path():
-    override = os.environ.get("MEGAMENU_DATA_FILE", "").strip()
-    if override:
-        return os.path.abspath(override)
-    return os.path.expanduser("~/.local/share/omarchy-megamenu/data.json")
 
 
 def plain_text(value, limit=300):
@@ -200,10 +194,9 @@ def with_data(mutate):
             "no-data",
             "Open Megamenu once so it can create its data file, then try again.",
         )
-    lock_path = path + ".lock"
-    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    with data_lock(path):
+        if not enabled(path):
+            raise HostError("disabled", "Page saving is disabled in MegaMenu settings.")
         with open(path, "r", encoding="utf-8") as handle:
             raw = handle.read()
         try:
@@ -216,9 +209,6 @@ def with_data(mutate):
         if changed:
             write_atomic(path, data)
         return result
-    finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
 
 
 def list_spaces():

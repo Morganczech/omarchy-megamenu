@@ -11,6 +11,7 @@ const t = {
   duplicate: "Already in {space}",
   noPage: "This page has no address to save.",
   badUrl: "Only http and https pages can be saved.",
+  disabled: "Page saving is disabled in MegaMenu settings.",
   noData: "Open Megamenu once, then try again.",
   badSpace: "That space is no longer available. Reopen this popup.",
   badCategory: "Pick a category from the selected space.",
@@ -148,6 +149,7 @@ function explainPage() {
 
 function failureText(error) {
   const code = error && (error.error || error.code);
+  if (code === "disabled") return t.disabled;
   if (code === "no-data") return t.noData;
   if (code === "bad-url") return t.badUrl;
   if (code === "bad-space") return t.badSpace;

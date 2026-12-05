@@ -341,7 +341,7 @@ FocusScope {
                                 else if (modelData.action === "font")
                                     page.menu.cycleMenuFont();
                                 else if (modelData.action === "register")
-                                    page.menu.registerBrowserHost();
+                                    page.menu.toggleBrowserHost();
                                 else {
                                     page.closed();
                                     if (modelData.action === "shortcut")

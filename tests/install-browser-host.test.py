@@ -1,7 +1,8 @@
 import importlib.util
 import json
 import os
-import stat
+import struct
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -18,11 +19,13 @@ class InstallBrowserHostTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
+        self.data = self.home / "data.json"
         self.firefox = self.home / ".mozilla" / "native-messaging-hosts" / HOST
 
     def run_host(self, *args):
         env = os.environ.copy()
         env["HOME"] = str(self.home)
+        env["MEGAMENU_DATA_FILE"] = str(self.data)
         completed = subprocess.run(
             ["python3", str(SCRIPT), *args],
             env=env,
@@ -59,39 +62,80 @@ class InstallBrowserHostTest(unittest.TestCase):
         self.assertEqual(json.loads(self.firefox.read_text(encoding="utf-8")), foreign)
 
         code, payload = self.run_host("--remove", "--firefox-only", "--json")
-        self.assertEqual(code, 1, payload)
-        self.assertTrue(self.firefox.is_file())
+        self.assertEqual(code, 0, payload)
+        self.assertFalse(payload["enabled"])
+        self.assertEqual(payload["manualRemovalPaths"], [])
         self.assertEqual(json.loads(self.firefox.read_text(encoding="utf-8")), foreign)
 
         code, status = self.run_host("--status", "--firefox-only", "--json")
         self.assertEqual(code, 0, status)
         self.assertFalse(status["registered"])
 
-    def test_remove_deletes_only_our_regular_file(self):
-        code, payload = self.run_host("--firefox-only", "--json")
-        self.assertEqual(code, 0, payload)
-        code, payload = self.run_host("--remove", "--firefox-only", "--json")
-        self.assertEqual(code, 0, payload)
-        self.assertFalse(self.firefox.exists())
-        self.assertFalse(payload["registered"])
+    def test_disable_and_reenable_existing_native_session(self):
+        self.data.write_text(json.dumps({"spaces": [{"id": "personal", "name": "Personal"}]}))
+        code, page_save = self.run_host("--firefox-only", "--json")
+        self.assertEqual(code, 0, page_save)
+        initial = self.firefox.stat()
+        host = subprocess.Popen(
+            ["python3", str(SCRIPT.with_name("native-host.py"))],
+            env={**os.environ, "MEGAMENU_DATA_FILE": str(self.data)},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
 
-        self.firefox.parent.mkdir(parents=True, exist_ok=True)
-        target = self.home / "elsewhere.json"
-        target.write_text('{"name":"gruut.megamenu","path":"/tmp/other.py"}\n', encoding="utf-8")
+        def request(action):
+            message = json.dumps({
+                "action": action, "url": "https://example.org", "title": "Example",
+                "spaceId": "personal",
+            }).encode()
+            host.stdin.write(struct.pack("=I", len(message)) + message)
+            host.stdin.flush()
+            size = struct.unpack("=I", host.stdout.read(4))[0]
+            return json.loads(host.stdout.read(size))
+
+        try:
+            self.assertTrue(request("list")["ok"])
+            original_data = self.data.read_bytes()
+            code, payload = self.run_host("--disable", "--dry-run", "--firefox-only", "--json")
+            self.assertEqual(code, 0, payload)
+            self.assertTrue(payload["enabled"])
+            for flag in ("--disable", "--remove"):
+                code, payload = self.run_host(flag, "--firefox-only", "--json")
+                self.assertEqual(code, 0, payload)
+                self.assertTrue(payload["registered"])
+                self.assertFalse(payload["enabled"])
+                self.assertEqual(payload["manualRemovalPaths"], [str(self.firefox)])
+            self.assertEqual(request("list")["error"], "disabled")
+            self.assertEqual(request("save")["error"], "disabled")
+            self.assertEqual(self.data.read_bytes(), original_data)
+
+            code, payload = self.run_host("--firefox-only", "--json")
+            self.assertEqual(code, 0, payload)
+            self.assertTrue(payload["enabled"])
+            self.assertEqual(self.firefox.stat().st_ctime_ns, initial.st_ctime_ns)
+            self.assertTrue(request("list")["ok"])
+            self.assertTrue(request("save")["ok"])
+        finally:
+            host.stdin.close()
+            host.wait(timeout=5)
+            host.stdout.close()
+
+    def test_disable_leaves_symlink_and_target_intact(self):
+        self.firefox.parent.mkdir(parents=True)
+        target = self.home / "external.json"
+        target.write_text('{"name":"gruut.megamenu","path":"/tmp/other.py"}')
         self.firefox.symlink_to(target)
-        code, payload = self.run_host("--remove", "--firefox-only", "--json")
-        self.assertEqual(code, 1, payload)
+        before = target.read_bytes()
+        code, payload = self.run_host("--disable", "--firefox-only", "--json")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["manualRemovalPaths"], [])
         self.assertTrue(self.firefox.is_symlink())
-        self.assertTrue(target.is_file())
-        code, payload = self.run_host("--firefox-only", "--json")
-        self.assertEqual(code, 1, payload)
-        self.assertTrue(stat.S_ISLNK(self.firefox.lstat().st_mode))
-        self.assertEqual(target.read_text(encoding="utf-8"), '{"name":"gruut.megamenu","path":"/tmp/other.py"}\n')
+        self.assertEqual(target.read_bytes(), before)
 
     def load_module(self):
         spec = importlib.util.spec_from_file_location("install_browser_host", SCRIPT)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        with mock.patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            spec.loader.exec_module(module)
         return module
 
     def test_register_leaves_existing_manifest_untouched(self):
@@ -107,7 +151,7 @@ class InstallBrowserHostTest(unittest.TestCase):
         self.firefox.write_text(json.dumps(customized))
         for args in ((), ("--remove",)):
             code, payload = self.run_host("--firefox-only", "--json", *args)
-            self.assertEqual(code, 1, payload)
+            self.assertEqual(code, 0 if args else 1, payload)
             self.assertEqual(json.loads(self.firefox.read_text()), customized)
 
     def test_register_refuses_manifest_created_during_install(self):
@@ -126,47 +170,6 @@ class InstallBrowserHostTest(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(self.firefox.read_text(), foreign)
         self.assertEqual(list(self.firefox.parent.iterdir()), [self.firefox])
-
-    def test_remove_preserves_manifest_swapped_before_removal(self):
-        for concurrent in (False, True):
-            with self.subTest(concurrent=concurrent):
-                self.firefox.unlink(missing_ok=True)
-                code, payload = self.run_host("--firefox-only", "--json")
-                self.assertEqual(code, 0, payload)
-                module = self.load_module()
-                host_path = json.loads(self.firefox.read_text())["path"]
-                foreign = '{"name":"other","path":"/tmp/not-ours.py"}\n'
-                rename = module._rename_noreplace
-
-                def swap_then_rename(src, dest, src_fd, dst_fd):
-                    if src_fd != parent_fd:
-                        return rename(src, dest, src_fd, dst_fd)
-                    replacement = self.firefox.with_suffix(".replacement")
-                    replacement.write_text(foreign)
-                    replacement.replace(self.firefox)
-                    rename(src, dest, src_fd, dst_fd)
-                    if concurrent:
-                        self.firefox.write_text("new registration")
-
-                def capture_parent(src, dest, src_fd, dst_fd):
-                    nonlocal parent_fd
-                    if parent_fd is None:
-                        parent_fd = src_fd
-                    return swap_then_rename(src, dest, src_fd, dst_fd)
-
-                parent_fd = None
-                with mock.patch.object(module, "_rename_noreplace", side_effect=capture_parent):
-                    outcome = module.remove_path(str(self.firefox), False, host_path, quiet=True)
-                self.assertEqual(outcome, "foreign")
-                backups = list(self.firefox.parent.glob(".megamenu-*/" + HOST))
-                if concurrent:
-                    self.assertEqual(self.firefox.read_text(), "new registration")
-                    self.assertEqual(len(backups), 1)
-                    self.assertEqual(backups[0].read_text(), foreign)
-                else:
-                    self.assertEqual(self.firefox.read_text(), foreign)
-                    self.assertEqual(backups, [])
-
 
 if __name__ == "__main__":
     unittest.main()

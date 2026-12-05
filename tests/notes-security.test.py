@@ -249,17 +249,33 @@ class NotesSecurityTest(unittest.TestCase):
         self.assertEqual(len(os.listdir("/proc/self/fd")), before)
 
     def test_write_handles_temporary_file_removed_concurrently(self):
-        replace = os.replace
+        exchange = notes._exchange_note
 
-        def remove_then_replace(src, dest, **kwargs):
-            os.unlink(src, dir_fd=kwargs["src_dir_fd"])
-            return replace(src, dest, **kwargs)
+        def remove_then_exchange(parent_fd, src, dest):
+            os.unlink(src, dir_fd=parent_fd)
+            return exchange(parent_fd, src, dest)
 
-        with mock.patch.object(notes.os, "replace", side_effect=remove_then_replace):
+        with mock.patch.object(notes, "_exchange_note", side_effect=remove_then_exchange):
             result = self.request("write", body="new", expectedMtimeNs=str(self.note.stat().st_mtime_ns))
         self.assertFalse(result["ok"])
         self.assertEqual(self.note.read_text(), "# Original\n")
         self.assertFalse(list(self.parent.glob(".meganote-*")))
+
+    def test_external_save_immediately_before_exchange_keeps_both_versions(self):
+        exchange = notes._exchange_note
+        old_revision = str(self.note.stat().st_mtime_ns)
+
+        def external_save_then_exchange(parent_fd, src, dest):
+            replacement = self.parent / "external.md"
+            replacement.write_text("# External save\n")
+            replacement.replace(self.note)
+            exchange(parent_fd, src, dest)
+
+        with mock.patch.object(notes, "_exchange_note", side_effect=external_save_then_exchange):
+            result = self.request("write", body="# MegaMenu draft\n", expectedMtimeNs=old_revision)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.note.read_text(), "# MegaMenu draft\n")
+        self.assertEqual(Path(result["recoveryPath"]).read_text(), "# External save\n")
 
     def test_trash_refuses_shared_writable_ancestry_before_launching_gio(self):
         for folder in (self.root.parent, self.root, self.parent):

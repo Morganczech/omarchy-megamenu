@@ -97,6 +97,7 @@ Item {
   property int selectedAppIndex: 0
   property bool keyboardGridNavActive: false
   property string statusBannerText: ""
+  property string noteRecoveryPath: ""
 
   // Context Menu & Spaces Dropdown state
   property bool contextMenuOpen: false
@@ -530,6 +531,10 @@ Item {
       if (target || screens.length) panel.screen = target || screens[0]
     }
     root.opened = true
+    if (root.noteRecoveryPath) {
+      root.showStatus(root.tr("notesRecoverySaved") + " " + root.noteRecoveryPath)
+      root.noteRecoveryPath = ""
+    }
     root.contextMenuOpen = false
     root.spacesDropdownOpen = false
     root.moreActionsOpen = false
@@ -986,6 +991,11 @@ Item {
         }
         if (done) done(false)
         return
+      }
+      if (res.recoveryPath) {
+        var recoveryPath = String(res.recoveryPath)
+        if (root.opened) root.showStatus(root.tr("notesRecoverySaved") + " " + recoveryPath)
+        else root.noteRecoveryPath = recoveryPath
       }
       var savedPath = String(res.path || path)
       var savedMtime = Number(res.mtime) || 0
@@ -2395,15 +2405,18 @@ Item {
     browserHostProc.running = true
   }
 
-  function registerBrowserHost() {
-    if (browserHostProc.running && browserHostProc.pendingMode === "register") return
-    browserHostProc.pendingMode = "register"
-    browserHostProc.command = [
+  function toggleBrowserHost() {
+    if (browserHostProc.running) return
+    var disabling = root.browserHostRegistered
+    browserHostProc.pendingMode = disabling ? "disable" : "register"
+    var args = [
       "python3",
       root.pluginDir + "/scripts/install-browser-host.py",
       "--firefox-only",
       "--json"
     ]
+    if (disabling) args.push("--disable")
+    browserHostProc.command = args
     browserHostProc.running = true
   }
 
@@ -3014,15 +3027,18 @@ Item {
         res = JSON.parse(raw)
       } catch (e) {}
       if (res && res.ok) {
-        root.browserHostRegistered = res.registered === true
+        root.browserHostRegistered = res.registered === true && res.enabled === true
         if (browserHostProc.pendingMode === "register") {
           root.showStatus(root.tr("statusBrowserHostSaved"))
+        } else if (browserHostProc.pendingMode === "disable") {
+          root.showStatus(root.tr("statusBrowserHostDisabled"))
         }
         return
       }
-      if (browserHostProc.pendingMode === "register") {
+      if (browserHostProc.pendingMode !== "status") {
         var detail = (res && res.error) ? res.error : String(browserHostErr.text || "").trim()
-        root.showStatus(root.tr("statusBrowserHostError") + (detail || "unknown error"))
+        var key = browserHostProc.pendingMode === "disable" ? "statusBrowserHostDisableError" : "statusBrowserHostError"
+        root.showStatus(root.tr(key) + (detail || "unknown error"))
       }
     }
   }
