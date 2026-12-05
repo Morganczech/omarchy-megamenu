@@ -368,17 +368,16 @@ def _write(request):
                 except FileNotFoundError:
                     return {"ok": False, "error": "missing"}
                 raise
+            # An external editor may still hold the old inode open. Keep its
+            # pathname even when it matches the last revision we checked.
             displaced = tmp
             tmp = None
             try:
                 actual = os.stat(displaced, dir_fd=parent_fd, follow_symlinks=False)
-                if _revision(actual) == _revision(current):
-                    os.unlink(displaced, dir_fd=parent_fd)
-                    return result
+                if _revision(actual) != original_revision:
+                    result["recoveryPath"] = os.path.join(os.path.dirname(path), displaced)
             except OSError:
-                # The draft is already published. Keep the recovery entry.
-                pass
-            result["recoveryPath"] = os.path.join(os.path.dirname(path), displaced)
+                result["recoveryPath"] = os.path.join(os.path.dirname(path), displaced)
         return result
     except FileExistsError:
         return {"ok": False, "error": "exists"}

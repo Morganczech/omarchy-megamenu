@@ -224,7 +224,7 @@ The **Note** space keeps your own notes as plain Markdown files.
 - **`SUPER + N` is opt-in:** open the shortcut dialog from the top bar and turn on the note shortcut row. Nothing is written to `bindings.lua` until you do. It opens a new note even when Megamenu is already open.
 - **Settings:** open the gear to change language, menu font (Nerd Font monospace), shortcuts, page-save helper, bookmark import, smart search, notes folders/index, and web search defaults.
 
-When a concurrent save happens during publication, MegaMenu keeps the displaced revision in a hidden `.meganote-*.md` file beside the note and displays its path. Ordinary saves keep using the original filename.
+Saving an existing note keeps the previous file as a hidden `.meganote-*.md` recovery copy beside the note. An external editor that already has the previous file open can still finish writing to that copy. Copies stay on disk until you remove them. If a revision changed during publication, MegaMenu displays the recovery path.
 
 Notes are files you own. Removing the plugin does not delete them.
 
@@ -234,7 +234,7 @@ Notes are files you own. Removing the plugin does not delete them.
 - **Standard system utilities included with Omarchy:**
   - `python3` (standard library `sqlite3`, `json`, `html.parser` for bookmark importing, opt-in shortcut management, and the browser save host)
   - `curl` (caches website favicons into `~/.local/share/omarchy-megamenu/favicons/`)
-  - `wl-copy` (copies URLs and Desktop IDs to the Wayland clipboard)
+  - `wl-copy` and `wl-paste` (Wayland clipboard access)
   - `xdg-open` and `gtk-launch` (launches URLs and `.desktop` applications)
   - `xdg-terminal-exec` (opens the default terminal for saved commands)
 - **Data storage:** Bookmarks, categories, and saved commands stay on this computer in `~/.local/share/omarchy-megamenu/data.json`.

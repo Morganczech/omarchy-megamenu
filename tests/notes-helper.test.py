@@ -136,9 +136,14 @@ class NotesHelperTest(unittest.TestCase):
                     self.assertEqual(result["ok"], stage == "before_replace")
                     with open(victim) as handle:
                         self.assertEqual(handle.read(), "keep")
-                    for folder, dirs, files in os.walk(base):
-                        self.assertFalse(any(name.startswith(".meganote-") for name in files))
+                    backups = [os.path.join(folder, name)
+                               for folder, _, files in os.walk(base)
+                               for name in files if name.startswith(".meganote-")]
+                    self.assertEqual(len(backups), int(result["ok"]))
                     if result["ok"]:
+                        with open(backups[0]) as handle:
+                            self.assertEqual(handle.read(), "old\n")
+
                         saved = os.path.join(moved, "sub", "finance.md") if component != "nested" else os.path.join(moved, "finance.md")
                         with open(saved) as handle:
                             self.assertEqual(handle.read(), "saved")

@@ -495,7 +495,8 @@ FocusScope {
                             font.family: page.menu.fontFamily
                         }
                     }
-                    Controls.TextField {
+                    PasteTextField {
+                      pasteMenu: page.menu
                         id: aliasInput
                         width: parent.width
                         maximumLength: 80

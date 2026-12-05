@@ -7,6 +7,7 @@ import qs.Ui
 Item {
   id: pane
 
+  required property var menu
   property var notesModel: []
   property var categories: []
   property string filter: "all"
@@ -363,6 +364,14 @@ Item {
 
           TextField {
             id: findInput
+            ClipboardPaste {
+              id: findInputClipboard
+              field: findInput
+              menu: pane.menu
+              limit: Math.min(8192, findInput.maximumLength)
+            }
+            ContextMenu.menu: findInputClipboard.editMenu
+            Keys.onShortcutOverride: function (event) { findInputClipboard.override(event) }
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(Style.space(140), parent.width - Style.space(210))
             height: Style.space(26)
@@ -381,6 +390,7 @@ Item {
               if (pane.findMatches.length) pane.revealFindMatch(0)
             }
             Keys.onPressed: function (event) {
+              if (findInputClipboard.handle(event)) return
               var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
               if (event.key === Qt.Key_Escape) {
                 pane.closeFind()
@@ -460,6 +470,14 @@ Item {
 
         TextArea {
           id: editor
+          ClipboardPaste {
+            id: editorClipboard
+            field: editor
+            menu: pane.menu
+            limit: 1048576
+            revision: pane.menu.noteDraftToken
+          }
+          ContextMenu.menu: editorClipboard.editMenu
           width: Math.max(0, editorScroll.availableWidth)
           wrapMode: TextArea.Wrap
           selectByMouse: true
@@ -501,6 +519,8 @@ Item {
           }
           // TextArea swallows Ctrl+S / Ctrl+F unless the shortcut override is accepted first.
           Keys.onShortcutOverride: function (event) {
+            editorClipboard.override(event)
+            if (event.accepted) return
             var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             var meta = (event.modifiers & Qt.MetaModifier) !== 0
             var alt = (event.modifiers & Qt.AltModifier) !== 0
@@ -517,6 +537,7 @@ Item {
             }
           }
           Keys.onPressed: function (event) {
+            if (editorClipboard.handle(event)) return
             var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             var meta = (event.modifiers & Qt.MetaModifier) !== 0
             var alt = (event.modifiers & Qt.AltModifier) !== 0

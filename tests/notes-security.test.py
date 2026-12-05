@@ -92,7 +92,10 @@ class NotesSecurityTest(unittest.TestCase):
                                 else:
                                     self.assertFalse((actual_parent / "finance.md").exists())
                                     self.assertEqual((actual_parent / "renamed.md").read_text(), "original")
-                            self.assertFalse(list(base.rglob(".meganote-*")))
+                            backups = list(base.rglob(".meganote-*"))
+                            self.assertEqual(len(backups), int(result["ok"] and command == "write"))
+                            if backups:
+                                self.assertEqual(backups[0].read_text(), "original")
 
     def test_rename_refuses_existing_and_concurrently_created_destination(self):
         dest = self.parent / "renamed.md"
@@ -260,6 +263,20 @@ class NotesSecurityTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(self.note.read_text(), "# Original\n")
         self.assertFalse(list(self.parent.glob(".meganote-*")))
+
+    def test_open_external_writer_can_finish_after_autosave(self):
+        revision = str(self.note.stat().st_mtime_ns)
+        with self.note.open("r+") as writer:
+            result = self.request("write", body="# MegaMenu draft\n", expectedMtimeNs=revision)
+            self.assertTrue(result["ok"], result)
+            writer.seek(0)
+            writer.write("# Late external save\n")
+            writer.truncate()
+
+        self.assertEqual(self.note.read_text(), "# MegaMenu draft\n")
+        backups = list(self.parent.glob(".meganote-*.md"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "# Late external save\n")
 
     def test_external_save_immediately_before_exchange_keeps_both_versions(self):
         exchange = notes._exchange_note
