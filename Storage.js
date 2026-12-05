@@ -1030,53 +1030,62 @@ function stripJsonc(raw) {
     .replace(/,(\s*[}\]])/g, "$1")
 }
 
-function parseOmarchyMenuJsonc(raw) {
+function readOmarchyMenuObjects(raw) {
   var stripped = stripJsonc(raw)
-  if (!stripped.trim()) return []
+  if (!stripped.trim()) return { ok: true, items: {} }
   var parsed
   try {
     parsed = JSON.parse(stripped)
   } catch (e) {
-    return []
+    return { ok: false, items: {} }
   }
-  if (!parsed || typeof parsed !== "object") return []
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false, items: {} }
   var source = (parsed.items && typeof parsed.items === "object" && !Array.isArray(parsed.items))
     ? parsed.items
     : parsed
+  return { ok: true, items: source }
+}
 
-  var map = {}
-  var ids = []
-  for (var id in source) {
-    var entry = source[id]
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
-    var parent = entry.parent
-    if (parent === undefined) {
-      parent = id.indexOf(".") >= 0 ? id.split(".").slice(0, -1).join(".") : "root"
-    }
-    if (id === "root") parent = ""
-    var aliases = Array.isArray(entry.aliases)
-      ? entry.aliases.filter(function(v) { return Boolean(v) })
-      : (typeof entry.aliases === "string" && entry.aliases ? [entry.aliases] : [])
-    var kind = entry.action ? "action" : (entry.target ? "link" : "menu")
-    map[id] = {
-      id: id,
-      parent: parent,
-      kind: kind,
-      icon: String(entry.icon || "󱓞"),
-      iconFont: String(entry.iconFont || ""),
-      label: String(entry.label || id),
-      action: String(entry.action || ""),
-      provider: String(entry.provider || ""),
-      aliases: aliases
-    }
-    ids.push(id)
+function normalizeOmarchyMenuEntry(id, raw) {
+  var entry = raw || {}
+  var aliases = Array.isArray(entry.aliases)
+    ? entry.aliases.filter(function(v) { return Boolean(v) })
+    : (typeof entry.aliases === "string" && entry.aliases ? [entry.aliases] : [])
+  var parent = entry.parent
+  if (parent === undefined) {
+    parent = id.indexOf(".") >= 0 ? id.split(".").slice(0, -1).join(".") : "root"
   }
+  if (id === "root") parent = ""
+  var action = String(entry.action || "")
+  var when = typeof entry.when === "string" ? entry.when : ""
+  var disabled = typeof entry.disabled === "string" ? entry.disabled : ""
+  return {
+    id: id,
+    parent: String(parent || ""),
+    kind: action ? "action" : (entry.target ? "link" : "menu"),
+    icon: String(entry.icon || "󱓞"),
+    iconFont: String(entry.iconFont || ""),
+    label: String(entry.label || id),
+    action: action,
+    provider: String(entry.provider || ""),
+    aliases: aliases,
+    when: when,
+    disabled: disabled,
+    // A guard stays hidden until its shell condition has been evaluated.
+    available: !(when || disabled)
+  }
+}
 
+function decorateOmarchyMenu(entries) {
+  var list = Array.isArray(entries) ? entries : []
+  var map = {}
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].id) map[list[i].id] = list[i]
+  }
   var out = []
-  for (var i = 0; i < ids.length; i++) {
-    var cur = map[ids[i]]
+  for (var j = 0; j < list.length; j++) {
+    var cur = list[j]
     if (!cur || cur.id === "root" || cur.id === "apps") continue
-    // Build breadcrumb path
     var labels = []
     var node = cur
     var guard = 0
@@ -1087,19 +1096,179 @@ function parseOmarchyMenuJsonc(raw) {
     }
     var pathStr = labels.join(" › ")
     var leafTokens = cur.id.replace(/[._-]+/g, " ")
-    var aliasTokens = cur.aliases.join(" ").replace(/[._-]+/g, " ")
-    out.push({
-      id: cur.id,
-      kind: cur.kind,
-      icon: cur.icon || "󱓞",
-      iconFont: cur.iconFont,
-      label: cur.label,
-      path: pathStr,
-      action: cur.action,
-      searchText: (cur.label + " " + pathStr + " " + leafTokens + " " + aliasTokens).toLowerCase()
-    })
+    var aliasTokens = (cur.aliases || []).join(" ").replace(/[._-]+/g, " ")
+    var decorated = {}
+    for (var k in cur) decorated[k] = cur[k]
+    decorated.path = pathStr
+    decorated.searchText = (cur.label + " " + pathStr + " " + leafTokens + " " + aliasTokens).toLowerCase()
+    out.push(decorated)
   }
   return out
+}
+
+function menuEntriesFromObjects(source, order) {
+  var ids = order ? order.slice() : []
+  if (!order) {
+    for (var id in source) ids.push(id)
+  }
+  var entries = []
+  for (var i = 0; i < ids.length; i++) {
+    var raw = source[ids[i]]
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
+    entries.push(normalizeOmarchyMenuEntry(ids[i], raw))
+  }
+  return decorateOmarchyMenu(entries)
+}
+
+function parseOmarchyMenuJsonc(raw) {
+  var read = readOmarchyMenuObjects(raw)
+  if (!read.ok) return []
+  return menuEntriesFromObjects(read.items)
+}
+
+// User extensions override only the keys they set. An invalid user file is
+// ignored so a half-written extension cannot drop the stock menu. An invalid
+// or empty default file returns null and the caller keeps the previous rows.
+function mergeOmarchyMenus(baseRaw, userRaw) {
+  var base = readOmarchyMenuObjects(baseRaw)
+  if (!base.ok) return null
+  var count = 0
+  for (var seen in base.items) count++
+  if (count === 0) return null
+  var user = readOmarchyMenuObjects(userRaw)
+  var userItems = user.ok ? user.items : {}
+  var merged = {}
+  var ids = []
+  for (var id in base.items) {
+    merged[id] = base.items[id]
+    ids.push(id)
+  }
+  for (var userId in userItems) {
+    var extra = userItems[userId]
+    if (!extra || typeof extra !== "object" || Array.isArray(extra)) continue
+    var prior = merged[userId] || {}
+    var next = {}
+    for (var k in prior) next[k] = prior[k]
+    for (var k2 in extra) next[k2] = extra[k2]
+    if (!merged[userId]) ids.push(userId)
+    merged[userId] = next
+  }
+  return menuEntriesFromObjects(merged, ids)
+}
+
+function omarchyEntryAvailable(entry) {
+  if (!entry) return false
+  if (entry.when || entry.disabled) return entry.available === true
+  return entry.available !== false
+}
+
+function copyOmarchyEntry(entry, available) {
+  var copy = {}
+  for (var k in entry) copy[k] = entry[k]
+  copy.available = available
+  return copy
+}
+
+function suspendOmarchyGuards(entries) {
+  var list = Array.isArray(entries) ? entries : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entry) continue
+    if (entry.when || entry.disabled) out.push(copyOmarchyEntry(entry, false))
+    else out.push(entry)
+  }
+  return out
+}
+
+function omarchyGuardAllows(entry, whenResults, disabledResults) {
+  if (!entry) return false
+  var when = whenResults || {}
+  var disabled = disabledResults || {}
+  if (entry.when && when[entry.id] !== true) return false
+  if (entry.disabled && disabled[entry.id] !== false) return false
+  return true
+}
+
+function applyOmarchyGuardResults(entries, results) {
+  var when = results && results.when ? results.when : {}
+  var disabled = results && results.disabled ? results.disabled : {}
+  var list = Array.isArray(entries) ? entries : []
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entry) continue
+    out.push(copyOmarchyEntry(entry, omarchyGuardAllows(entry, when, disabled)))
+  }
+  return out
+}
+
+function parseOmarchyGuardOutput(text) {
+  var when = {}
+  var disabled = {}
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim()
+    if (!line) continue
+    var colon = line.lastIndexOf(":")
+    if (colon < 0) continue
+    var value = line.substring(colon + 1) === "1"
+    var rest = line.substring(0, colon)
+    var tagAt = rest.lastIndexOf(":")
+    if (tagAt < 0) continue
+    var id = rest.substring(0, tagAt)
+    var tag = rest.substring(tagAt + 1)
+    if (tag === "w") when[id] = value
+    else if (tag === "d") disabled[id] = value
+  }
+  return { when: when, disabled: disabled }
+}
+
+function omarchyGuardExpression(value) {
+  var expression = String(value || "")
+  if (!expression) return ""
+  if (expression.indexOf("\n") !== -1 || expression.indexOf("\r") !== -1 || expression.indexOf("\0") !== -1) return ""
+  return expression
+}
+
+// One bash script for every when: and disabled: the search can launch.
+// Package and command helpers answer inside this process so install rows do
+// not each spawn pacman. Results are `<id>:<w|d>:<0|1>`. A guarded row stays
+// hidden until its own line says it is allowed.
+function omarchyGuardScript(entries) {
+  var list = Array.isArray(entries) ? entries : []
+  var lines = []
+  for (var i = 0; i < list.length; i++) {
+    var entry = list[i]
+    if (!entry || !/^[A-Za-z0-9._-]+$/.test(String(entry.id || ""))) continue
+    var id = String(entry.id)
+    var when = omarchyGuardExpression(entry.when)
+    var disabled = omarchyGuardExpression(entry.disabled)
+    if (entry.when && !when) continue
+    if (entry.disabled && !disabled) continue
+    if (when) lines.push("if { " + when + "; } >/dev/null 2>&1; then echo " + id + ":w:1; else echo " + id + ":w:0; fi")
+    if (disabled) lines.push("if { " + disabled + "; } >/dev/null 2>&1; then echo " + id + ":d:1; else echo " + id + ":d:0; fi")
+  }
+  if (!lines.length) return ""
+  var body = lines.join("\n") + "\n"
+  var needsHelpers = body.indexOf("omarchy-pkg-") !== -1 || body.indexOf("omarchy-cmd-") !== -1
+  var prelude = ""
+  if (needsHelpers) {
+    prelude = [
+      "declare -A __omarchy_pkgs=()",
+      "__omarchy_pkg_names=()",
+      "mapfile -t __omarchy_pkg_names < <({ set -o pipefail; pacman -Qq && LC_ALL=C pacman -Qi | awk '/^[A-Za-z]/ { provides = ($0 ~ /^Provides/); sub(/^[^:]*: /, \"\") } provides && $0 != \"None\" { n = split($0, p, \" \"); for (i = 1; i <= n; i++) { sub(/[<>=].*/, \"\", p[i]); print p[i] } }' && echo /; } 2>/dev/null)",
+      "if ((${#__omarchy_pkg_names[@]})) && [[ ${__omarchy_pkg_names[-1]} == / ]]; then unset '__omarchy_pkg_names[-1]'; fi",
+      "for __omarchy_pkg in \"${__omarchy_pkg_names[@]}\"; do __omarchy_pkgs[$__omarchy_pkg]=1; done",
+      "__omarchy_pkg_has() { [[ -n ${__omarchy_pkgs[$1]-} ]] && return 0; [[ $1 == *[\\<\\>=]* ]] && { pacman -Q \"$1\" &>/dev/null; return; }; return 1; }",
+      "omarchy-pkg-present() { local p; for p in \"$@\"; do __omarchy_pkg_has \"$p\" || return 1; done; return 0; }",
+      "omarchy-pkg-missing() { local p; for p in \"$@\"; do __omarchy_pkg_has \"$p\" || return 0; done; return 1; }",
+      "omarchy-cmd-present() { local c; for c in \"$@\"; do command -v \"$c\" &>/dev/null || return 1; done; return 0; }",
+      "omarchy-cmd-missing() { local c; for c in \"$@\"; do command -v \"$c\" &>/dev/null || return 0; done; return 1; }",
+      ""
+    ].join("\n")
+  }
+  return "set +e\n" + prelude + body
 }
 
 function searchOmarchyMenuEntries(menuEntries, query, maxResults, rank) {
@@ -1112,7 +1281,7 @@ function searchOmarchyMenuEntries(menuEntries, query, maxResults, rank) {
   var matches = []
   for (var i = 0; i < list.length; i++) {
     var entry = list[i]
-    if (!entry) continue
+    if (!entry || !omarchyEntryAvailable(entry)) continue
     var hay = entry.searchText || ""
     var ok = true
     for (var t = 0; t < terms.length; t++) {
@@ -1833,6 +2002,12 @@ if (typeof module !== "undefined") {
     normalizeDesktopId: normalizeDesktopId,
     searchDesktopEntries: searchDesktopEntries,
     parseOmarchyMenuJsonc: parseOmarchyMenuJsonc,
+    mergeOmarchyMenus: mergeOmarchyMenus,
+    omarchyEntryAvailable: omarchyEntryAvailable,
+    suspendOmarchyGuards: suspendOmarchyGuards,
+    applyOmarchyGuardResults: applyOmarchyGuardResults,
+    parseOmarchyGuardOutput: parseOmarchyGuardOutput,
+    omarchyGuardScript: omarchyGuardScript,
     searchOmarchyMenuEntries: searchOmarchyMenuEntries,
     upsertItem: upsertItem,
     deleteItem: deleteItem,
