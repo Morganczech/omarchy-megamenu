@@ -131,6 +131,11 @@ const sameWrite = S.noteWriteDraft(4, 4, { path: "/notes/a.md", text: "A", front
 assert.strictEqual(sameWrite.doneOk, true)
 assert.strictEqual(sameWrite.draft.dirty, false)
 assert.strictEqual(sameWrite.draft.text, "A")
+const preciseNs = "1700000000123456789"
+const keptNs = S.noteWriteDraft(1, 1, typedA, "/notes/a.md", 9, "typed", "fm", preciseNs)
+assert.strictEqual(keptNs.draft.mtimeNs, preciseNs)
+const openedNs = S.noteReadSettlement(1, cleanA, "/notes/b.md", { ok: true, body: "B", frontmatter: "", mtime: 4, mtimeNs: preciseNs })
+assert.strictEqual(openedNs.draft.mtimeNs, preciseNs)
 
 const fresh = S.ensureNotesModel(S.defaultData(), "Unsorted")
 assert.ok(fresh.spaces.some(function (s) { return s.id === "notes" && s.type === "notes" }))

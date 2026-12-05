@@ -132,15 +132,73 @@ def registration_state(path, host_path):
     return "ours"
 
 
+def _read_fd(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks = []
+    while True:
+        block = os.read(fd, 65536)
+        if not block:
+            break
+        chunks.append(block)
+    return b"".join(chunks)
+
+
+def _fd_is_ours(fd, host_path):
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        return False
+    try:
+        data = json.loads(_read_fd(fd).decode("utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return False
+    return same_host(data, host_path)
+
+
+def _write_fd(fd, raw):
+    os.lseek(fd, 0, os.SEEK_SET)
+    offset = 0
+    while offset < len(raw):
+        wrote = os.write(fd, raw[offset:])
+        if wrote <= 0:
+            raise OSError("short write")
+        offset += wrote
+    os.ftruncate(fd, len(raw))
+    os.fsync(fd)
+    os.fchmod(fd, 0o644)
+
+
+def _rewrite_ours(path, payload, host_path):
+    """Update the inode just verified. A name swapped in afterwards stays untouched."""
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return "absent"
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EISDIR):
+            return "foreign"
+        raise
+    try:
+        if not _fd_is_ours(fd, host_path):
+            return "foreign"
+        raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+        _write_fd(fd, raw)
+        return "ours"
+    finally:
+        os.close(fd)
+
+
+def _refuse(path, quiet):
+    if not quiet:
+        print(f"refusing to replace existing registration {path}", file=sys.stderr)
+
+
 def write_json(path, payload, dry_run, quiet=False):
     expanded = os.path.expanduser(path)
     host_path = payload.get("path") or ""
-    state = registration_state(expanded, host_path)
-    if state == "foreign":
-        if not quiet:
-            print(f"refusing to replace existing registration {expanded}", file=sys.stderr)
-        return None
     if dry_run:
+        if registration_state(expanded, host_path) == "foreign":
+            _refuse(expanded, quiet)
+            return None
         if not quiet:
             print(f"would write {expanded}")
         return expanded
@@ -151,10 +209,11 @@ def write_json(path, payload, dry_run, quiet=False):
         fd = os.open(tmp, flags, 0o644)
     except FileExistsError:
         if not _regular_file(tmp):
-            print(f"refusing to replace existing registration {tmp}", file=sys.stderr)
+            _refuse(tmp, quiet)
             return None
         os.unlink(tmp)
         fd = os.open(tmp, flags, 0o644)
+    published = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
@@ -164,13 +223,24 @@ def write_json(path, payload, dry_run, quiet=False):
         os.chmod(tmp, 0o644)
         try:
             _rename_noreplace(tmp, expanded)
+            tmp = None
+            published = True
         except FileExistsError:
-            # Created between the check and the rename. Replace only our own host.
-            if registration_state(expanded, host_path) != "ours":
-                print(f"refusing to replace existing registration {expanded}", file=sys.stderr)
+            # The name exists. Rewrite the inode opened below, never the path
+            # after a separate ownership check.
+            outcome = _rewrite_ours(expanded, payload, host_path)
+            if outcome == "absent":
+                try:
+                    _rename_noreplace(tmp, expanded)
+                    tmp = None
+                    published = True
+                except FileExistsError:
+                    outcome = _rewrite_ours(expanded, payload, host_path)
+            if outcome == "ours":
+                published = True
+            elif not published:
+                _refuse(expanded, quiet)
                 return None
-            os.replace(tmp, expanded)
-        tmp = None
     finally:
         if tmp is not None:
             try:
@@ -184,19 +254,54 @@ def write_json(path, payload, dry_run, quiet=False):
 
 def remove_path(path, dry_run, host_path, quiet=False):
     expanded = os.path.expanduser(path)
-    state = registration_state(expanded, host_path)
-    if state == "absent":
-        return "absent"
-    if state == "foreign":
-        if not quiet:
-            print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
-        return "foreign"
     if dry_run:
+        state = registration_state(expanded, host_path)
+        if state == "absent":
+            return "absent"
+        if state == "foreign":
+            if not quiet:
+                print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
+            return "foreign"
         if not quiet:
             print(f"would remove {expanded}")
         return "removed"
-    os.remove(expanded)
-    return "removed"
+    parent = os.path.dirname(expanded) or "."
+    name = os.path.basename(expanded)
+    try:
+        dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return "absent"
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return "absent"
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EISDIR):
+                if not quiet:
+                    print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
+                return "foreign"
+            raise
+        try:
+            if not _fd_is_ours(fd, host_path):
+                if not quiet:
+                    print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
+                return "foreign"
+            ident = os.fstat(fd)
+            try:
+                current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return "absent"
+            if (current.st_dev, current.st_ino) != (ident.st_dev, ident.st_ino) or not stat.S_ISREG(current.st_mode):
+                if not quiet:
+                    print(f"refusing to remove existing registration {expanded}", file=sys.stderr)
+                return "foreign"
+            os.unlink(name, dir_fd=dir_fd)
+            return "removed"
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
 
 
 def target_dirs():
