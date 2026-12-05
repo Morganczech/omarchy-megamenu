@@ -43,7 +43,7 @@ Item {
   property string pendingScanOpenPath: ""
   property var notesQueue: []
   property bool scanNotesOnOpen: false
-  property var noteDraft: ({ path: "", text: "", frontmatter: "", mtime: 0, dirty: false })
+  property var noteDraft: ({ path: "", text: "", frontmatter: "", mtime: 0, mtimeNs: "", dirty: false })
   property int noteDraftToken: 0
   property bool noteReadOnly: false
   property bool noteEditorFocused: false
@@ -798,7 +798,7 @@ Item {
   }
 
   function emptyNoteDraft() {
-    return { path: "", text: "", frontmatter: "", mtime: 0, dirty: false }
+    return { path: "", text: "", frontmatter: "", mtime: 0, mtimeNs: "", dirty: false }
   }
 
   function clearNoteDraft() {
@@ -858,7 +858,7 @@ Item {
     root.switchSpace(String(space.id), function () { root.selectNote(path) })
   }
 
-  function rememberWrittenNote(path, mtime, body) {
+  function rememberWrittenNote(path, mtime, body, mtimeNs) {
     var files = root.noteFiles ? root.noteFiles.slice() : []
     var title = Storage.noteListTitle(String(body || ""), "note")
     for (var i = 0; i < files.length; i++) {
@@ -867,6 +867,7 @@ Item {
           path: String(path),
           title: title,
           mtime: Number(mtime) || 0,
+          mtimeNs: String(mtimeNs || ""),
           size: Number(files[i].size) || 0,
           tooLarge: false
         }
@@ -878,6 +879,7 @@ Item {
       path: String(path),
       title: title,
       mtime: Number(mtime) || 0,
+      mtimeNs: String(mtimeNs || ""),
       size: 0,
       tooLarge: false
     })
@@ -893,6 +895,7 @@ Item {
       text: String(text || ""),
       frontmatter: String(draft.frontmatter || ""),
       mtime: Number(draft.mtime) || 0,
+      mtimeNs: String(draft.mtimeNs || ""),
       dirty: true
     }
   }
@@ -941,7 +944,7 @@ Item {
     }
     if (!creating) {
       var info = root.noteFileInfo(path)
-      if (info.found && (Number(info.mtime) || 0) !== (Number(draft.mtime) || 0)) {
+      if (info.found && !root.sameNoteRevision(draft.mtimeNs, draft.mtime, info.mtimeNs, info.mtime)) {
         root.showStatus(root.tr("notesExternalChange"))
         if (done) done(false)
         return
@@ -956,7 +959,7 @@ Item {
       frontmatter: frontmatter,
       body: text,
       create: creating,
-      expectedMtime: creating ? 0 : (Number(draft.mtime) || 0)
+      expectedMtimeNs: creating ? "" : String(draft.mtimeNs || "")
     }, function (res) {
       if (!res || !res.ok) {
         var err = res && res.error ? String(res.error) : ""
@@ -974,6 +977,7 @@ Item {
             text: text,
             frontmatter: frontmatter,
             mtime: 0,
+            mtimeNs: "",
             dirty: true
           }
           root.showStatus(root.tr("notesFileGone"))
@@ -985,9 +989,10 @@ Item {
       }
       var savedPath = String(res.path || path)
       var savedMtime = Number(res.mtime) || 0
-      var applied = Storage.noteWriteDraft(token, root.noteDraftToken, root.noteDraft, savedPath, savedMtime, writtenText, frontmatter)
+      var savedMtimeNs = String(res.mtimeNs || "")
+      var applied = Storage.noteWriteDraft(token, root.noteDraftToken, root.noteDraft, savedPath, savedMtime, writtenText, frontmatter, savedMtimeNs)
       if (!applied) {
-        root.rememberWrittenNote(savedPath, savedMtime, writtenText)
+        root.rememberWrittenNote(savedPath, savedMtime, writtenText, savedMtimeNs)
         root.scanNotes()
         if (done) done(false)
         return
@@ -998,10 +1003,11 @@ Item {
         text: String(written.text || ""),
         frontmatter: String(written.frontmatter || ""),
         mtime: Number(written.mtime) || 0,
+        mtimeNs: String(written.mtimeNs || ""),
         dirty: written.dirty === true
       }
       root.noteReadOnly = false
-      root.rememberWrittenNote(savedPath, savedMtime, writtenText)
+      root.rememberWrittenNote(savedPath, savedMtime, writtenText, savedMtimeNs)
       root.scanNotes()
       if (done) done(applied.doneOk)
     })
@@ -1036,10 +1042,17 @@ Item {
     var files = root.noteFiles || []
     for (var i = 0; i < files.length; i++) {
       if (files[i] && String(files[i].path) === String(path)) {
-        return { found: true, mtime: Number(files[i].mtime) || 0 }
+        return { found: true, mtime: Number(files[i].mtime) || 0, mtimeNs: String(files[i].mtimeNs || "") }
       }
     }
-    return { found: false, mtime: 0 }
+    return { found: false, mtime: 0, mtimeNs: "" }
+  }
+
+  function sameNoteRevision(leftNs, leftSec, rightNs, rightSec) {
+    var left = String(leftNs || "")
+    var right = String(rightNs || "")
+    if (left && right) return left === right
+    return (Number(leftSec) || 0) === (Number(rightSec) || 0)
   }
 
   function retargetNoteFile(oldPath, newPath) {
@@ -1050,6 +1063,7 @@ Item {
         path: String(newPath),
         title: String(files[i].title || ""),
         mtime: Number(files[i].mtime) || 0,
+        mtimeNs: String(files[i].mtimeNs || ""),
         size: Number(files[i].size) || 0,
         tooLarge: files[i].tooLarge === true
       }
@@ -1107,6 +1121,7 @@ Item {
           text: String(draft.text || ""),
           frontmatter: String(draft.frontmatter || ""),
           mtime: 0,
+          mtimeNs: "",
           dirty: true
         }
         root.showStatus(root.tr("notesFileGone"))
@@ -1114,7 +1129,7 @@ Item {
       }
       var settled = Storage.noteReadSettlement(token, draft, path, res)
       if (settled.action === "keep") {
-        if (draft.dirty && res && res.ok && (Number(res.mtime) || 0) !== (Number(draft.mtime) || 0)) {
+        if (draft.dirty && res && res.ok && !root.sameNoteRevision(draft.mtimeNs, draft.mtime, res.mtimeNs, res.mtime)) {
           root.showStatus(root.tr("notesExternalChange"))
         }
         return
@@ -1140,6 +1155,7 @@ Item {
         text: String(nextDraft.text || ""),
         frontmatter: String(nextDraft.frontmatter || ""),
         mtime: Number(nextDraft.mtime) || 0,
+        mtimeNs: String(nextDraft.mtimeNs || ""),
         dirty: false
       }
     })
@@ -1154,7 +1170,7 @@ Item {
       root.readNoteIntoEditor(path)
       return
     }
-    if ((Number(info.mtime) || 0) === (Number(draft.mtime) || 0)) return
+    if (root.sameNoteRevision(draft.mtimeNs, draft.mtime, info.mtimeNs, info.mtime)) return
     if (draft.dirty) {
       root.showStatus(root.tr("notesExternalChange"))
       return
@@ -1347,6 +1363,7 @@ Item {
           text: String(draft.text || ""),
           frontmatter: String(draft.frontmatter || ""),
           mtime: Number(draft.mtime) || 0,
+          mtimeNs: String(draft.mtimeNs || ""),
           dirty: draft.dirty === true
         }
       }
@@ -1482,6 +1499,7 @@ Item {
             text: String(openDraft.text || ""),
             frontmatter: String(openDraft.frontmatter || ""),
             mtime: 0,
+            mtimeNs: "",
             dirty: true
           }
           root.showStatus(root.tr("notesFileGone"))

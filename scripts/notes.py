@@ -210,6 +210,7 @@ def _scan(request):
                         "path": path,
                         "title": _title(prefix, name[:-3]),
                         "mtime": int(st.st_mtime),
+                        "mtimeNs": str(st.st_mtime_ns),
                         "size": st.st_size,
                         "tooLarge": st.st_size > BODY_CAP,
                     })
@@ -237,6 +238,22 @@ def _scan(request):
     return {"ok": True, "files": files, "truncated": truncated, "errors": errors}
 
 
+def _mtime_ns(st):
+    return str(st.st_mtime_ns)
+
+
+def _parse_mtime_ns(value):
+    # A JSON number that has been through JavaScript is not exact at this
+    # width, so only an integer or a digit string is a revision.
+    if isinstance(value, bool) or isinstance(value, float) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
 def _read(request):
     path = request.get("path") or ""
     roots = _roots(request)
@@ -249,22 +266,22 @@ def _read(request):
         handle, st = _open_note(parent_fd, os.path.basename(path))
         with handle:
             if st.st_size > BODY_CAP:
-                return {"ok": True, "frontmatter": "", "body": "", "mtime": int(st.st_mtime), "tooLarge": True}
+                return {"ok": True, "frontmatter": "", "body": "", "mtime": int(st.st_mtime), "mtimeNs": _mtime_ns(st), "tooLarge": True}
             data = handle.read(BODY_CAP + 1)
         if len(data) > BODY_CAP:
-            return {"ok": True, "frontmatter": "", "body": "", "mtime": int(st.st_mtime), "tooLarge": True}
+            return {"ok": True, "frontmatter": "", "body": "", "mtime": int(st.st_mtime), "mtimeNs": _mtime_ns(st), "tooLarge": True}
         text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         frontmatter, body = _split(text)
     except OSError as exc:
         if exc.errno == errno.ENOENT:
-            return {"ok": False, "error": "missing", "frontmatter": "", "body": "", "mtime": 0, "tooLarge": False}
+            return {"ok": False, "error": "missing", "frontmatter": "", "body": "", "mtime": 0, "mtimeNs": "0", "tooLarge": False}
         return denied
     except UnicodeError:
         return denied
     finally:
         if parent_fd is not None:
             os.close(parent_fd)
-    return {"ok": True, "frontmatter": frontmatter, "body": body, "mtime": int(st.st_mtime), "tooLarge": False}
+    return {"ok": True, "frontmatter": frontmatter, "body": body, "mtime": int(st.st_mtime), "mtimeNs": _mtime_ns(st), "tooLarge": False}
 
 
 def _write(request):
@@ -287,8 +304,8 @@ def _write(request):
         # All subsequent operations use this descriptor, never the mutable path.
         name = os.path.basename(path)
         if not create:
-            expected = request.get("expectedMtime")
-            if isinstance(expected, bool) or not isinstance(expected, (int, float)):
+            expected = _parse_mtime_ns(request.get("expectedMtimeNs"))
+            if expected is None:
                 return {"ok": False, "error": "conflict"}
             try:
                 current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -296,8 +313,8 @@ def _write(request):
                 return {"ok": False, "error": "missing"}
             if not stat.S_ISREG(current.st_mode):
                 return {"ok": False, "error": "unreadable"}
-            if int(current.st_mtime) != int(expected):
-                return {"ok": False, "error": "conflict", "mtime": int(current.st_mtime)}
+            if current.st_mtime_ns != expected:
+                return {"ok": False, "error": "conflict", "mtime": int(current.st_mtime), "mtimeNs": _mtime_ns(current)}
         for attempt in range(100):
             candidate = ".meganote-" + secrets.token_hex(16)
             try:
@@ -313,7 +330,18 @@ def _write(request):
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-            mtime = int(os.fstat(handle.fileno()).st_mtime)
+            written = os.fstat(handle.fileno())
+            mtime = int(written.st_mtime)
+            mtime_ns = _mtime_ns(written)
+        if not create:
+            # The editor's revision is in nanoseconds. Check it again on the
+            # directory entry that replace is about to swap out.
+            try:
+                current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return {"ok": False, "error": "missing"}
+            if not stat.S_ISREG(current.st_mode) or current.st_mtime_ns != expected:
+                return {"ok": False, "error": "conflict", "mtime": int(current.st_mtime), "mtimeNs": _mtime_ns(current)}
         if create:
             _rename_noreplace(parent_fd, tmp, name)
         else:
@@ -333,7 +361,7 @@ def _write(request):
                         pass
             finally:
                 os.close(parent_fd)
-    return {"ok": True, "path": path, "mtime": mtime}
+    return {"ok": True, "path": path, "mtime": mtime, "mtimeNs": mtime_ns}
 
 
 def _rename(request):

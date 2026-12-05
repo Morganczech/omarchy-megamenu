@@ -1891,6 +1891,7 @@ function noteReadSettlement(token, draft, path, res) {
         text: "",
         frontmatter: "",
         mtime: Number(res.mtime) || 0,
+        mtimeNs: String(res.mtimeNs || ""),
         dirty: false
       }
     }
@@ -1910,12 +1911,13 @@ function noteReadSettlement(token, draft, path, res) {
       text: String(res.body || ""),
       frontmatter: String(res.frontmatter || ""),
       mtime: Number(res.mtime) || 0,
+      mtimeNs: String(res.mtimeNs || ""),
       dirty: false
     }
   }
 }
 
-function noteWriteDraft(capturedToken, currentToken, currentDraft, savedPath, savedMtime, writtenText, frontmatter) {
+function noteWriteDraft(capturedToken, currentToken, currentDraft, savedPath, savedMtime, writtenText, frontmatter, savedMtimeNs) {
   if (capturedToken !== currentToken) return null
   var current = currentDraft && typeof currentDraft === "object" ? currentDraft : {}
   var textNow = String(current.text || "")
@@ -1928,6 +1930,7 @@ function noteWriteDraft(capturedToken, currentToken, currentDraft, savedPath, sa
       text: textNow,
       frontmatter: String(current.frontmatter || frontmatter || ""),
       mtime: Number(savedMtime) || 0,
+      mtimeNs: String(savedMtimeNs || ""),
       dirty: !sameBody
     }
   }
