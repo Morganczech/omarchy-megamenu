@@ -312,6 +312,22 @@ function defaultData() {
       },
       // Product & Design
       {
+        id: "item-nerdfonts",
+        spaceId: "dev-matrix",
+        categoryId: "cat-design",
+        type: "url",
+        title: "Nerd Fonts Cheat Sheet",
+        subtitle: "nerdfonts.com • Glyphs for Megamenu",
+        url: "https://www.nerdfonts.com/cheat-sheet",
+        desktopId: "",
+        iconType: "favicon",
+        iconValue: "󰧮",
+        favorite: true,
+        pinnedSlot: 0,
+        badgeText: "Icons",
+        colorRole: "magenta"
+      },
+      {
         id: "item-lucide",
         spaceId: "dev-matrix",
         categoryId: "cat-design",
@@ -492,6 +508,7 @@ function sanitizeItem(raw, fallbackSpaceId, fallbackCategoryId) {
     badgeText: plainTextLabel(raw.badgeText),
     colorRole: String(raw.colorRole !== undefined && raw.colorRole !== null ? raw.colorRole : ""),
     launchCount: launchCount,
+    launchWeight: Number.isFinite(raw.launchWeight) && raw.launchWeight > 0 ? raw.launchWeight : launchCount,
     lastLaunchedAt: lastLaunchedAt
   }
 }
@@ -520,7 +537,8 @@ function parse(rawText) {
       id: sid,
       name: spName,
       icon: String(sp.icon || "󰀻"),
-      type: String(sp.type || "") === "notes" ? "notes" : ""
+      type: String(sp.type || "") === "notes" ? "notes" : "",
+      zenSpace: String(sp.zenSpace || "").trim()
     })
     spaceIds[sid] = true
   }
@@ -750,18 +768,24 @@ function matchesItemQuery(item, query) {
   return false
 }
 
-function searchCommandItems(data, query, maxResults) {
+function itemScore(item, rank, query) {
+  if (!rank) return matchesItemQuery(item, query) ? 0 : -1
+  var metadata = [item.subtitle, item.url, item.desktopId, item.command, item.cwd, item.badgeText].join(" ")
+  return rank("item:" + item.id, item.title, metadata)
+}
+
+function searchCommandItems(data, query, maxResults, rank) {
   var items = (data && Array.isArray(data.items)) ? data.items : []
-  var limit = (maxResults && maxResults > 0) ? maxResults : 20
-  var out = []
+  var limit = maxResults > 0 ? maxResults : 20
+  var scored = []
   for (var i = 0; i < items.length; i++) {
     var item = items[i]
     if (!item || item.type !== "command") continue
-    if (!matchesItemQuery(item, query)) continue
-    out.push(item)
-    if (out.length >= limit) break
+    var score = itemScore(item, rank, query)
+    if (score >= 0) scored.push({ item: item, score: score })
   }
-  return out
+  scored.sort(function(a, b) { return b.score - a.score })
+  return scored.slice(0, limit).map(function(row) { return row.item })
 }
 
 function bashSingleQuote(value) {
@@ -806,7 +830,7 @@ function commandShellScript(item, holdPrompt) {
   return lines.join("\n")
 }
 
-function filterItems(data, spaceId, filterId, query, liveFeedsMap) {
+function filterItems(data, spaceId, filterId, query, liveFeedsMap, rank) {
   var q = String(query || "").trim()
   var baseSource = q.length > 0 ? ((data && data.items) || []) : itemsForSpace(data, spaceId)
   var source = baseSource.slice()
@@ -830,9 +854,12 @@ function filterItems(data, spaceId, filterId, query, liveFeedsMap) {
     if (!q && item.spaceId !== spaceId) continue
     if (filterId === "favorites" && !item.favorite) continue
     if (filterId && filterId !== "all" && filterId !== "favorites" && item.categoryId !== filterId) continue
-    if (!matchesItemQuery(item, q)) continue
-    out.push(item)
+    if (q && rank) {
+      var score = itemScore(item, rank, q)
+      if (score >= 0) out.push({ item: item, score: score })
+    } else if (matchesItemQuery(item, q)) out.push(item)
   }
+  if (q && rank) return out.sort(function(a, b) { return b.score - a.score }).map(function(row) { return row.item })
   return out
 }
 
@@ -845,13 +872,16 @@ function recordLaunch(data, itemId) {
     var count = Number(next.items[i].launchCount || 0)
     if (!isFinite(count) || count < 0) count = 0
     next.items[i].launchCount = Math.round(count) + 1
-    next.items[i].lastLaunchedAt = Date.now()
+    var now = Date.now()
+    var age = Math.max(0, now - (next.items[i].lastLaunchedAt || 0))
+    next.items[i].launchWeight = 1 + (next.items[i].launchWeight || count) * Math.pow(0.5, age / 2592000000)
+    next.items[i].lastLaunchedAt = now
     break
   }
   return next
 }
 
-function frequentItems(data, limit) {
+function frequentItems(data, limit, recentWeight) {
   var items = (data && Array.isArray(data.items)) ? data.items : []
   var max = (limit && limit > 0) ? limit : 8
   var scored = []
@@ -865,9 +895,14 @@ function frequentItems(data, limit) {
   scored.sort(function(a, b) {
     var ca = Number(a.launchCount || 0)
     var cb = Number(b.launchCount || 0)
-    if (cb !== ca) return cb - ca
     var ta = Number(a.lastLaunchedAt || 0)
     var tb = Number(b.lastLaunchedAt || 0)
+    if (recentWeight !== false) {
+      // Common time offset cancels when comparing log-decayed weights.
+      var delta = Math.log2(b.launchWeight || cb) - Math.log2(a.launchWeight || ca) + (tb - ta) / 2592000000
+      if (delta) return delta
+    }
+    if (cb !== ca) return cb - ca
     return tb - ta
   })
   return scored.slice(0, max)
@@ -940,7 +975,7 @@ function scoreDesktopEntry(name, id, subtext, keywordsStr, query) {
   return 4000 - nameLower.length
 }
 
-function searchDesktopEntries(rawEntries, query, hiddenIdsMap, maxResults) {
+function searchDesktopEntries(rawEntries, query, hiddenIdsMap, maxResults, rank) {
   var list = rawEntries || []
   var q = String(query || "").trim()
   var hidden = hiddenIdsMap || {}
@@ -966,7 +1001,7 @@ function searchDesktopEntries(rawEntries, query, hiddenIdsMap, maxResults) {
       }
     } catch (e) {}
 
-    var score = scoreDesktopEntry(name, id, subtext, kw, q)
+    var score = rank ? rank("app:" + id, name, [id, entry.genericName, entry.comment, kw].join(" ")) : scoreDesktopEntry(name, id, subtext, kw, q)
     if (score < 0) continue
 
     matches.push({
@@ -1067,7 +1102,7 @@ function parseOmarchyMenuJsonc(raw) {
   return out
 }
 
-function searchOmarchyMenuEntries(menuEntries, query, maxResults) {
+function searchOmarchyMenuEntries(menuEntries, query, maxResults, rank) {
   var list = Array.isArray(menuEntries) ? menuEntries : []
   var q = String(query || "").trim().toLowerCase()
   var limit = (maxResults && maxResults > 0) ? maxResults : 12
@@ -1086,7 +1121,7 @@ function searchOmarchyMenuEntries(menuEntries, query, maxResults) {
         break
       }
     }
-    if (!ok) continue
+    if (!ok && !rank) continue
 
     var labelLower = String(entry.label || "").toLowerCase()
     var score = 5000
@@ -1101,6 +1136,10 @@ function searchOmarchyMenuEntries(menuEntries, query, maxResults) {
       score -= 600
     }
 
+    if (rank) {
+      score = rank("omarchy:" + entry.id, entry.label, hay)
+      if (score < 0) continue
+    }
     matches.push({
       id: "omarchy:" + entry.id,
       menuId: entry.id,
@@ -1155,6 +1194,7 @@ function upsertItem(data, itemPayload) {
       previousSpaceId = next.items[findPrev].spaceId
       previousCategoryId = next.items[findPrev].categoryId
       if (itemPayload.launchCount === undefined && itemPayload.lastLaunchedAt === undefined) {
+        clean.launchWeight = next.items[findPrev].launchWeight || next.items[findPrev].launchCount || 0
         clean.launchCount = Number(next.items[findPrev].launchCount || 0) || 0
         clean.lastLaunchedAt = Number(next.items[findPrev].lastLaunchedAt || 0) || 0
       }
@@ -1371,18 +1411,20 @@ function upsertSpace(data, spacePayload) {
   if (!name) return next
   var id = String((spacePayload && spacePayload.id) || uid("space"))
   var icon = String((spacePayload && spacePayload.icon) || "󰀻")
+  var zenSpace = String((spacePayload && spacePayload.zenSpace) || "").trim()
 
   var found = false
   for (var i = 0; i < next.spaces.length; i++) {
     if (next.spaces[i].id === id) {
       next.spaces[i].name = name
       next.spaces[i].icon = icon
+      next.spaces[i].zenSpace = zenSpace
       found = true
       break
     }
   }
   if (!found) {
-    next.spaces.push({ id: id, name: name, icon: icon })
+    next.spaces.push({ id: id, name: name, icon: icon, zenSpace: zenSpace })
     next.categories.push({
       id: uid("cat"),
       spaceId: id,

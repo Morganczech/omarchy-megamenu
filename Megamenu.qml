@@ -1,10 +1,15 @@
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import Quickshell.Wayland
 import QtQuick
+import QtCore as Core
 import QtQuick.Controls
 import qs.Commons
 import qs.Ui
+import "WebSearch.js" as WebSearch
+import "Learning.js" as Learning
+import "Search.js" as Search
 import "Storage.js" as Storage
 import "ThemePalette.js" as ThemePalette
 import "I18n.js" as I18n
@@ -16,6 +21,10 @@ Item {
   property string omarchyPath: Quickshell.env("OMARCHY_PATH")
   property var shell: null
   property var manifest: null
+  readonly property string pluginVersion: {
+    var v = root.manifest && root.manifest.version
+    return v ? String(v) : ""
+  }
 
   readonly property var appLibrary: root.shell ? root.shell.appLibrary : null
   readonly property string homeDir: Quickshell.env("HOME")
@@ -94,8 +103,6 @@ Item {
   property real spacesDropdownX: 0
   property real spacesDropdownY: 0
   property bool moreActionsOpen: false
-  property real moreActionsX: 0
-  property real moreActionsY: 0
 
   // Modals: "" | "editItem" | "editCategory" | "editSpace" | "importBookmarks" | "shortcut" | "noteFolders" | "noteRename" | "noteTrash"
   property string activeModal: ""
@@ -146,6 +153,7 @@ Item {
   property string formSpaceId: ""
   property string formSpaceName: ""
   property string formSpaceIcon: "󰀻"
+  property string formSpaceZenSpace: ""
 
   // Import Bookmarks Modal state
   property int selectedSourceIndex: 0
@@ -168,7 +176,11 @@ Item {
   property color selectedBackground: Color.menu.selectedBackground
   property color selectedText: Color.menu.selectedText
   readonly property int cornerRadius: Style.cornerRadius
-  property string fontFamily: Style.font.menuFamily
+  // Empty menuFont = follow Omarchy theme / OMARCHY_MENU_FONT.
+  readonly property string fontFamily: {
+    var pref = String(searchPrefs.menuFont || "").trim()
+    return pref.length > 0 ? pref : Style.font.menuFamily
+  }
   property int contentMargin: Style.spacing.panelPadding
 
   // Computed properties for current view
@@ -189,21 +201,170 @@ Item {
     }
     return null
   }
-  readonly property var notesSearchRows: root.buildNotesSearchRows(root.notesModel, root.data, root.noteFiles, root.searchQuery, root.isCommandMode)
-  readonly property var paneNotesModel: (!root.isCommandMode && String(root.searchQuery || "").trim().length > 0)
+  readonly property var notesSearchRows: root.usesResultList || !root.parsedQuery.text ? [] : Search.rankNotes(root.notesModel, root.queryMatcher)
+  readonly property var paneNotesModel: (!root.usesResultList && String(root.searchQuery || "").trim().length > 0)
     ? root.notesSearchRows
     : root.notesModel
   readonly property var noteSearchItems: root.notesSpaceActive ? [] : root.buildNoteSearchItems(root.notesSearchRows)
   readonly property var currentCategories: Storage.categoriesForSpace(root.data, root.activeSpaceId)
   readonly property var currentSpaceItems: Storage.itemsForSpace(root.data, root.activeSpaceId)
   readonly property var pinnedOrbit: Storage.pinnedOrbitForSpace(root.data, root.activeSpaceId)
-  readonly property var filteredFlatItems: Storage.filterItems(root.data, root.activeSpaceId, root.activeFilter, root.searchQuery, root.liveFeedsMap)
-  readonly property var frequentItems: Storage.frequentItems(root.data, 8)
-  readonly property bool isCommandMode: root.searchQuery.trim().indexOf(">") === 0
+  readonly property var filteredFlatItems: root.usesResultList ? [] : Storage.filterItems(root.data, root.activeSpaceId, root.activeFilter, root.searchQuery, root.liveFeedsMap, root.queryMatcher)
+  readonly property var frequentItems: Storage.frequentItems(root.data, 8, root.recentWeight)
+  Core.Settings {
+    id: searchPrefs
+    category: "gruut.megamenu.smartsearch"
+    property string servicesJson: ""
+    property string defaultEngine: "dd"
+    property string browserId: ""
+    property bool indexNotes: false
+    property bool adaptive: false
+    property bool recentWeight: true
+    property string historyJson: "[]"
+    property bool fuzzy: true
+    property string aliasJson: "{}"
+    property string menuFont: ""
+  }
+  property alias fuzzySearch: searchPrefs.fuzzy
+  readonly property var searchAliases: {
+    try { var obj = JSON.parse(searchPrefs.aliasJson); return obj && typeof obj === "object" ? obj : {} }
+    catch (error) { return {} }
+  }
+
+  readonly property var menuFontOptions: {
+    var available = Qt.fontFamilies()
+    var wanted = [
+      "JetBrainsMono Nerd Font",
+      "FiraCode Nerd Font",
+      "FiraCode Nerd Font Mono"
+    ]
+    var opts = [{ id: "", label: root.tr("settingsFontTheme") }]
+    for (var i = 0; i < wanted.length; i++) {
+      if (available.indexOf(wanted[i]) !== -1)
+        opts.push({ id: wanted[i], label: wanted[i].replace(" Nerd Font", "").replace(" Mono", " Mono") })
+    }
+    // Keep a selected custom value visible even if detection missed it.
+    var current = String(searchPrefs.menuFont || "").trim()
+    if (current.length > 0) {
+      var found = false
+      for (var j = 0; j < opts.length; j++) {
+        if (opts[j].id === current) { found = true; break }
+      }
+      if (!found) opts.push({ id: current, label: current })
+    }
+    return opts
+  }
+
+  readonly property string menuFontLabel: {
+    var opts = root.menuFontOptions
+    var current = String(searchPrefs.menuFont || "").trim()
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].id === current) return opts[i].label
+    }
+    return root.tr("settingsFontTheme")
+  }
+
+  function cycleMenuFont() {
+    var opts = root.menuFontOptions
+    if (!opts.length) return
+    var current = String(searchPrefs.menuFont || "").trim()
+    var idx = 0
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].id === current) { idx = i; break }
+    }
+    searchPrefs.menuFont = opts[(idx + 1) % opts.length].id
+  }
+
+  function saveSearchAlias(key, value) {
+    if (!key) return
+    var aliases = Object.assign({}, root.searchAliases)
+    var normalized = Search.normalize(value).slice(0, 80)
+    if (normalized) aliases["@" + key] = normalized
+    else delete aliases["@" + key]
+    searchPrefs.aliasJson = JSON.stringify(aliases)
+  }
+  function aliasTargets() {
+    var rows = []
+    var items = root.data.items || []
+    for (var item of items) rows.push({key: "item:" + item.id, label: item.title})
+    for (var note of root.notesModel) rows.push({key: "note:" + note.path, label: note.title})
+    var apps = Storage.searchDesktopEntries(DesktopEntries.applications ? DesktopEntries.applications.values : [], "", root.hiddenDesktopIds, 10000)
+    for (var app of apps) rows.push({key: "app:" + app.id, label: app.name})
+    for (var action of root.omarchyMenuEntries) rows.push({key: "omarchy:" + action.id, label: action.label})
+    return rows.sort(function(a,b) { return a.label.localeCompare(b.label) })
+  }
+  onNoteFilesChanged: { noteIndex.lastSnapshot = ""; noteIndex.refresh() }
+  property alias indexNotes: searchPrefs.indexNotes
+  readonly property string indexState: noteIndex.statusKey
+  function removeIndex() { root.indexNotes = false; noteIndex.clearCache() }
+  function rebuildIndex() { noteIndex.clearCache() }
+  NoteIndex {
+    id: noteIndex
+    script: root.pluginDir + "/scripts/notes-index.py"
+    optedIn: root.indexNotes
+    menuOpen: root.opened
+    entries: root.notesModel
+    rootsJson: JSON.stringify(root.noteWriteRoots())
+    query: root.parsedQuery.mode === "notes" ? root.parsedQuery.text : ""
+  }
+  function noteOnlyResults() {
+    var allowed = root.noteWriteRoots()
+    var model = root.notesModel.filter(function(row) { return Storage.notePathAllowed(row.path, allowed) })
+    var metadata = root.parsedQuery.text ? Search.rankNotes(model, root.queryMatcher) : model
+    var byPath = Object.create(null)
+    for (var row of model) byPath[row.path] = row
+    var output = []
+    var seen = Object.create(null)
+    function add(row, snippet) {
+      if (!row || seen[row.path] || output.length >= 100) return
+      seen[row.path] = true
+      output.push({entryKind:"note", id:row.path, name:row.title, subtext:snippet || row.badgeText || row.path, icon:"󰎞"})
+    }
+    for (var hit of noteIndex.hits) add(byPath[hit.path], hit.snippet)
+    for (var match of metadata) add(match, "")
+    return output
+  }
+  property alias defaultEngine: searchPrefs.defaultEngine
+  property alias webBrowser: searchPrefs.browserId
+  readonly property var webServices: WebSearch.read(searchPrefs.servicesJson)
+  function saveWebServices(rows) { searchPrefs.servicesJson = JSON.stringify(rows) }
+  property alias adaptiveSearch: searchPrefs.adaptive
+  property alias recentWeight: searchPrefs.recentWeight
+  function clearLearning() { searchPrefs.historyJson = "[]" }
+  function learningQuery() {
+    if (root.parsedQuery.mode === "web") return ""
+    var value = Search.normalize(root.parsedQuery.text)
+    if (!value || value.length > 80 || /^[?#]/.test(value)) return ""
+    return Qt.md5(value)
+  }
+  function learnSelection(key) {
+    if (!root.adaptiveSearch || !key || key.length > 2048) return
+    var query = root.learningQuery()
+    if (!query) return
+    var now = Date.now()
+    var rows = Learning.read(searchPrefs.historyJson, now)
+    if (rows.length) {
+      var available = Object.create(null)
+      for (var target of root.aliasTargets()) available[target.key] = true
+      rows = rows.filter(function(row) { return available[row.key] === true })
+    }
+    searchPrefs.historyJson = JSON.stringify(Learning.record(rows, query, key, now))
+  }
+  readonly property var learnedRows: root.adaptiveSearch ? Learning.read(searchPrefs.historyJson, Date.now()) : []
+  readonly property var queryMatcher: {
+    var base = Search.matcher(root.parsedQuery.text, root.fuzzySearch, root.searchAliases)
+    var query = root.adaptiveSearch ? root.learningQuery() : ""
+    return query ? Learning.personalize(base, root.learnedRows, query, Date.now()) : base
+  }
+  readonly property var parsedQuery: Search.parseQuery(root.searchQuery)
+  readonly property bool isWebMode: root.parsedQuery.mode === "web"
+  readonly property bool usesResultList: root.isWebMode || root.parsedQuery.mode === "commands" || root.parsedQuery.mode === "notes"
   readonly property var matchedSystemApps: {
-    if (!root.isCommandMode) return []
-    var q = root.searchQuery.trim().slice(1).trim()
-    var commandMatches = Storage.searchCommandItems(root.data, q, 20)
+    if (!root.usesResultList) return []
+    if (root.parsedQuery.mode === "notes") return root.noteOnlyResults()
+    if (root.isWebMode) return WebSearch.results(root.parsedQuery, root.webServices, root.defaultEngine)
+    var q = root.parsedQuery.text
+    var commandMatches = Storage.searchCommandItems(root.data, q, 20, root.queryMatcher)
     var commandRows = []
     var spaces = (root.data && root.data.spaces) ? root.data.spaces : []
     for (var c = 0; c < commandMatches.length; c++) {
@@ -222,25 +383,32 @@ Item {
         subtext: spaceLabel ? (spaceLabel + "  •  " + cmdLabel) : cmdLabel,
         entryKind: "command",
         icon: cmd.iconValue || "󰆍",
+        score: Storage.itemScore(cmd, root.queryMatcher, q),
         commandItem: cmd
       })
     }
-    var omarchyMatches = Storage.searchOmarchyMenuEntries(root.omarchyMenuEntries, q, 25)
+    var omarchyMatches = Storage.searchOmarchyMenuEntries(root.omarchyMenuEntries, q, 25, root.queryMatcher)
     var values = (DesktopEntries && DesktopEntries.applications && DesktopEntries.applications.values)
       ? DesktopEntries.applications.values
       : []
-    var appMatches = Storage.searchDesktopEntries(values, q, root.hiddenDesktopIds, 40)
-    return commandRows.concat(omarchyMatches).concat(appMatches)
+    var appMatches = Storage.searchDesktopEntries(values, q, root.hiddenDesktopIds, 40, root.queryMatcher)
+    var results = commandRows.concat(omarchyMatches, appMatches)
+    var local = root.localProgramNames.find(function(name) { return name.toLowerCase() === q.toLowerCase() })
+    if (local && !root.hiddenDesktopIds[local] && !results.some(function(row) {
+      return row.name.toLowerCase() === q.toLowerCase() || row.id === local
+    })) results.push({entryKind:"local", id:local, name:local, icon:"󰆍", subtext:"~/.local/bin/" + local, score:100})
+    if (q) results.sort(function(a,b) { return b.score - a.score })
+    return results
   }
   readonly property var searchSystemColumnItems: {
-    if (root.isCommandMode) return []
+    if (root.usesResultList) return []
     var q = root.searchQuery.trim()
     if (!q) return []
-    var omarchyMatches = Storage.searchOmarchyMenuEntries(root.omarchyMenuEntries, q, 10)
+    var omarchyMatches = Storage.searchOmarchyMenuEntries(root.omarchyMenuEntries, q, 10, root.queryMatcher)
     var values = (DesktopEntries && DesktopEntries.applications && DesktopEntries.applications.values)
       ? DesktopEntries.applications.values
       : []
-    var appMatches = Storage.searchDesktopEntries(values, q, root.hiddenDesktopIds, 8)
+    var appMatches = Storage.searchDesktopEntries(values, q, root.hiddenDesktopIds, 8, root.queryMatcher)
     var items = []
     for (var i = 0; i < omarchyMatches.length; i++) {
       var om = omarchyMatches[i]
@@ -343,6 +511,12 @@ Item {
     // of that hydrate, including when the action is new-note.
     root.scanNotesOnOpen = true
 
+    if (!root.opened) {
+      var focused = Hyprland.focusedMonitor
+      var screens = Quickshell.screens
+      var target = screens.find(function(screen) { return focused && screen.name === focused.name })
+      if (target || screens.length) panel.screen = target || screens[0]
+    }
     root.opened = true
     root.contextMenuOpen = false
     root.spacesDropdownOpen = false
@@ -352,6 +526,7 @@ Item {
     root.selectedAppIndex = 0
     if (searchInput) searchInput.text = ""
     themeColorsFile.reload()
+    if (!localPrograms.running) localPrograms.running = true
     if (!appIconScanProc.running) appIconScanProc.running = true
     root.refreshBrowsers()
     root.applyGlobalShortcut("", "status")
@@ -425,6 +600,30 @@ Item {
       return root.roleColor(fallbackRole)
     }
     return Color.accent
+  }
+
+  // Stable accent for a space tab: explicit role, else first category, else id hash.
+  function spaceAccentRole(space) {
+    if (!space) return "cyan"
+    var explicit = space.colorRole ? String(space.colorRole).trim() : ""
+    if (explicit.length > 0) return explicit
+    var sid = String(space.id || "")
+    if (sid && root.data && Array.isArray(root.data.categories)) {
+      for (var i = 0; i < root.data.categories.length; i++) {
+        var cat = root.data.categories[i]
+        if (cat && String(cat.spaceId) === sid && cat.colorRole) {
+          return String(cat.colorRole)
+        }
+      }
+    }
+    var roles = ["blue", "cyan", "magenta", "green", "yellow", "orange", "red"]
+    var h = 0
+    for (var j = 0; j < sid.length; j++) h = (h * 31 + sid.charCodeAt(j)) | 0
+    return roles[Math.abs(h) % roles.length]
+  }
+
+  function spaceAccentColor(space) {
+    return root.roleColor(root.spaceAccentRole(space))
   }
 
   function faviconUrlFor(url) {
@@ -605,22 +804,6 @@ Item {
     return Storage.notesModelRows(cards, files || [])
   }
 
-  // Full notesModel rows whose title, filename stem or badge match the search
-  // query. Empty/whitespace queries and command mode match nothing.
-  function buildNotesSearchRows(model, data, files, query, commandMode) {
-    if (commandMode) return []
-    var matches = Storage.searchNotes(data ? data.notes : null, files || [], query)
-    if (matches.length === 0) return []
-    var wanted = {}
-    for (var i = 0; i < matches.length; i++) wanted[matches[i].path] = true
-    var rows = model || []
-    var out = []
-    for (var r = 0; r < rows.length; r++) {
-      if (rows[r] && wanted[rows[r].path] === true) out.push(rows[r])
-    }
-    return out
-  }
-
   function buildNoteSearchItems(rows) {
     var space = root.notesSpace
     if (!space || !rows || rows.length === 0) return []
@@ -728,6 +911,12 @@ Item {
     var frontmatter = String(draft.frontmatter || "")
     if (!path) {
       var writeRoot = String(notes.writeRoot || "")
+      if (!writeRoot.trim()) {
+        root.openNoteFoldersModal()
+        root.showStatus(root.tr("noteNeedsFolder"))
+        if (done) done(false)
+        return
+      }
       var filename = Storage.noteFilename(Storage.noteListTitle(text, "note"), root.noteNamesInWriteRoot(writeRoot))
       path = writeRoot.replace(/\/+$/, "") + "/" + filename
     }
@@ -995,7 +1184,9 @@ Item {
     notes.writeRoot = writeRoot
     notes.roots = roots
     root.activeModal = ""
+    if (JSON.stringify(root.noteWriteRoots()) !== JSON.stringify([writeRoot].concat(roots))) noteIndex.clearCache()
     root.commitData(next)
+    if (writeRoot && !root.noteDraft.path && root.noteDraftNeedsSave()) root.saveCurrentNote(null)
     root.scanNotes()
   }
 
@@ -1342,7 +1533,7 @@ Item {
 
   function otherSpaceCategoryEntries() {
     var q = String(root.searchQuery || "").trim()
-    if (!q || root.isCommandMode) return []
+    if (!q || root.usesResultList) return []
     if (root.activeFilter !== "all" && root.activeFilter !== "favorites") return []
     var groups = Storage.otherSpaceSearchGroups(root.data, root.activeSpaceId, root.filteredFlatItems)
     var out = []
@@ -1662,20 +1853,95 @@ Item {
 
   function launchSystemSearchEntry(entry) {
     if (!entry) return
+    if (entry.entryKind === "note") {
+      if (!Storage.notePathAllowed(entry.id, root.noteWriteRoots())) return
+      root.learnSelection("note:" + entry.id)
+      searchInput.text = ""
+      root.openNoteResult({isNoteResult:true, notePath:entry.id})
+      return
+    }
+    if (entry.entryKind === "local") {
+      if (root.localProgramNames.indexOf(entry.id) === -1) return
+      root.dismiss()
+      Quickshell.execDetached(["uwsm-app", "--", root.homeDir + "/.local/bin/" + entry.id])
+      return
+    }
+    if (entry.entryKind === "web") {
+      var service = root.webServices.find(function(s) { return s.alias === entry.id && s.enabled })
+      if (!service || !root.isWebMode) return
+      if (!root.parsedQuery.text) {
+        searchInput.text = "?" + service.alias + " "
+        searchInput.forceActiveFocus()
+        searchInput.cursorPosition = searchInput.text.length
+        return
+      }
+      var args = WebSearch.launchArgs(service, root.parsedQuery.text, root.webBrowser, root.installedBrowsers)
+      if (args.length) {
+        root.dismiss()
+        Quickshell.execDetached(args)
+      } else root.showStatus(root.tr("webInvalidQuery"))
+      return
+    }
     if (entry.entryKind === "command" && entry.commandItem) {
       root.launchItemDefault(entry.commandItem)
       return
     }
+    root.learnSelection(entry.entryKind === "omarchy" ? entry.id : "app:" + entry.id)
     root.dismiss()
     root.launchDesktopApp(entry.id, entry.name)
+  }
+
+  function zenBrowserExec() {
+    var browsers = root.installedBrowsers || []
+    for (var i = 0; i < browsers.length; i++) {
+      var b = browsers[i]
+      if (!b) continue
+      var id = String(b.id || "").toLowerCase()
+      var name = String(b.name || "").toLowerCase()
+      var exe = String(b.exec || "")
+      if (id.indexOf("zen") !== -1 || name.indexOf("zen") !== -1 || exe.indexOf("zen") !== -1)
+        return exe
+    }
+    return ""
+  }
+
+  function zenSpaceForItem(item) {
+    if (!item) return ""
+    if (item.zenSpace) return String(item.zenSpace).trim()
+    var sid = String(item.spaceId || "")
+    var spaces = (root.data && root.data.spaces) ? root.data.spaces : []
+    for (var i = 0; i < spaces.length; i++) {
+      if (spaces[i] && String(spaces[i].id) === sid)
+        return String(spaces[i].zenSpace || "").trim()
+    }
+    // Fall back to the currently active Megamenu space mapping.
+    if (root.activeSpace && root.activeSpace.zenSpace)
+      return String(root.activeSpace.zenSpace).trim()
+    return ""
+  }
+
+  function openUrl(url, item) {
+    var target = String(url || "").trim()
+    if (!target) return
+    var zenSpace = root.zenSpaceForItem(item)
+    var zenExec = zenSpace ? root.zenBrowserExec() : ""
+    if (zenSpace && zenExec) {
+      Util.execDetached(
+        "uwsm-app -- " + zenExec + " --space " + Util.shellQuote(zenSpace) + " " + Util.shellQuote(target)
+      )
+      return
+    }
+    Quickshell.execDetached(["xdg-open", target])
   }
 
   function launchItemDefault(item) {
     if (!item) return
     if (item.isNoteResult === true) {
+      root.learnSelection("note:" + item.notePath)
       root.openNoteResult(item)
       return
     }
+    root.learnSelection(item.isSystemResult ? (item.omarchyMenuId ? "omarchy:" + item.omarchyMenuId : "app:" + item.desktopId) : "item:" + item.id)
     root.bumpLaunchStats(item)
     root.dismiss()
     if (item.type === "app") {
@@ -1683,14 +1949,25 @@ Item {
     } else if (item.type === "command") {
       root.launchCommandItem(item)
     } else if (item.url) {
-      Quickshell.execDetached(["xdg-open", item.url])
+      root.openUrl(item.url, item)
     }
   }
 
   function launchItemInBrowser(item, browser) {
     if (!item || !item.url || !browser || !browser.exec) return
+    root.learnSelection(item.isSystemResult ? (item.omarchyMenuId ? "omarchy:" + item.omarchyMenuId : "app:" + item.desktopId) : "item:" + item.id)
     root.bumpLaunchStats(item)
     root.dismiss()
+    var zenSpace = root.zenSpaceForItem(item)
+    var isZen = String(browser.id || "").toLowerCase().indexOf("zen") !== -1
+      || String(browser.name || "").toLowerCase().indexOf("zen") !== -1
+      || String(browser.exec || "").toLowerCase().indexOf("zen") !== -1
+    if (isZen && zenSpace) {
+      Util.execDetached(
+        "uwsm-app -- " + browser.exec + " --space " + Util.shellQuote(zenSpace) + " " + Util.shellQuote(item.url)
+      )
+      return
+    }
     Util.execDetached("uwsm-app -- " + browser.exec + " " + Util.shellQuote(item.url))
   }
 
@@ -1776,24 +2053,10 @@ Item {
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
-  function toggleMoreActions(anchorItem) {
-    if (root.moreActionsOpen) {
-      root.closeContextMenu()
-      return
-    }
-    root.contextMenuOpen = false
-    root.spacesDropdownOpen = false
-    if (anchorItem) {
-      var pos = anchorItem.mapToItem(card, 0, anchorItem.height + Style.space(6))
-      var menuW = Style.space(220)
-      var maxX = card.width - menuW - Style.space(12)
-      // Anchor the right edge under the button, then keep the menu inside the card.
-      var rightAlignedX = anchorItem.mapToItem(card, anchorItem.width, 0).x - menuW
-      root.moreActionsX = Math.max(Style.space(12), Math.min(maxX, rightAlignedX))
-      root.moreActionsY = Math.max(Style.space(44), pos.y)
-    }
+  function openSettings() {
+    root.closeContextMenu()
     root.moreActionsOpen = true
-    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    settingsPage.enter()
   }
 
   function formCategoriesForSelectedSpace() {
@@ -1991,10 +2254,12 @@ Item {
       root.formSpaceId = spaceObj.id
       root.formSpaceName = spaceObj.name || ""
       root.formSpaceIcon = spaceObj.icon || "󰀻"
+      root.formSpaceZenSpace = spaceObj.zenSpace || ""
     } else {
       root.formSpaceId = ""
       root.formSpaceName = ""
       root.formSpaceIcon = "󰀻"
+      root.formSpaceZenSpace = ""
     }
     root.activeModal = "editSpace"
     Qt.callLater(function() { spaceNameInput.forceActiveFocus() })
@@ -2009,7 +2274,8 @@ Item {
     var next = Storage.upsertSpace(root.data, {
       id: root.formSpaceId || Storage.uid("space"),
       name: name,
-      icon: root.formSpaceIcon.trim() || "󰀻"
+      icon: root.formSpaceIcon.trim() || "󰀻",
+      zenSpace: root.formSpaceZenSpace.trim()
     })
     root.activeModal = ""
     root.commitData(next)
@@ -2156,6 +2422,11 @@ Item {
     var alt = (event.modifiers & Qt.AltModifier) !== 0
 
     if (event.key === Qt.Key_Escape) {
+      if (notePane && notePane.findOpen) {
+        notePane.closeFind()
+        event.accepted = true
+        return
+      }
       if (root.contextMenuOpen || root.spacesDropdownOpen || root.moreActionsOpen) {
         root.closeContextMenu()
       } else if (root.activeModal !== "") {
@@ -2187,6 +2458,12 @@ Item {
           return
         }
       }
+    }
+
+    if (ctrl && event.key === Qt.Key_F && root.notesSpaceActive && notePane) {
+      notePane.openFind()
+      event.accepted = true
+      return
     }
 
     if (ctrl && event.key === Qt.Key_K) {
@@ -2228,7 +2505,7 @@ Item {
 
     if (event.key === Qt.Key_Down) {
       root.keyboardGridNavActive = true
-      if (root.isCommandMode) {
+      if (root.usesResultList) {
         var appCountDown = root.matchedSystemApps.length
         if (appCountDown > 0) {
           root.selectedAppIndex = (root.selectedAppIndex + 1) % appCountDown
@@ -2243,7 +2520,7 @@ Item {
 
     if (event.key === Qt.Key_Up) {
       root.keyboardGridNavActive = true
-      if (root.isCommandMode) {
+      if (root.usesResultList) {
         var appCountUp = root.matchedSystemApps.length
         if (appCountUp > 0) {
           root.selectedAppIndex = (root.selectedAppIndex - 1 + appCountUp) % appCountUp
@@ -2257,7 +2534,7 @@ Item {
     }
 
     if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
-      if (!root.isCommandMode && (root.searchQuery.length === 0 || root.keyboardGridNavActive || alt || !searchInput.activeFocus)) {
+      if (!root.usesResultList && (root.searchQuery.length === 0 || root.keyboardGridNavActive || alt || !searchInput.activeFocus)) {
         root.keyboardGridNavActive = true
         root.selectCategoryColumnDelta(event.key === Qt.Key_Right ? 1 : -1)
         event.accepted = true
@@ -2266,13 +2543,14 @@ Item {
     }
 
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-      if (root.isCommandMode && root.matchedSystemApps.length > 0) {
+      if (root.usesResultList && root.matchedSystemApps.length > 0) {
         var idx = Math.max(0, Math.min(root.selectedAppIndex, root.matchedSystemApps.length - 1))
         var sysApp = root.matchedSystemApps[idx]
         root.launchSystemSearchEntry(sysApp)
         event.accepted = true
         return
       }
+      if (root.usesResultList) { event.accepted = true; return }
       var selId = String(root.selectedItemId || "")
       if (selId.indexOf("__loadmore__") === 0) {
         root.loadMoreLive(selId.substring("__loadmore__".length))
@@ -2535,6 +2813,18 @@ Item {
     }
   }
 
+  property var localProgramNames: []
+  Process {
+    id: localPrograms
+    command: ["find", "-L", root.homeDir + "/.local/bin", "-maxdepth", "1",
+              "-type", "f", "-executable", "-printf", "%f\\0"]
+    stdout: StdioCollector {
+      onStreamFinished: root.localProgramNames = text.split("\u0000").filter(function(name) {
+        return /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(name)
+      })
+    }
+  }
+
   Process {
     id: appIconScanProc
     command: [
@@ -2727,6 +3017,29 @@ Item {
     }
   }
 
+  // Each Wayland output has its own pointer input surface. Keep keyboard
+  // focus on the menu and consume the dismissing click on the other output.
+  Variants {
+    model: root.opened && panel.screen ? Quickshell.screens.filter(function(output) {
+      return output.name !== panel.screen.name
+    }) : []
+    PanelWindow {
+      required property var modelData
+      screen: modelData
+      anchors { top: true; bottom: true; left: true; right: true }
+      color: "transparent"
+      WlrLayershell.namespace: "gruut-megamenu-dismiss"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      exclusionMode: ExclusionMode.Ignore
+      MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.AllButtons
+        onPressed: root.dismiss()
+      }
+    }
+  }
+
   // Main Layer-Shell Window
   PanelWindow {
     id: panel
@@ -2803,93 +3116,57 @@ Item {
           width: parent.width
           height: Style.space(40)
 
-          // Brand / Core OS indicator
-          Row {
-            id: brandRow
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.spacing.xs
-
-            Rectangle {
-              width: Style.space(10)
-              height: Style.space(10)
-              radius: width / 2
-              color: root.roleColor("green")
-              anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Text {
-              text: "Omarchy"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.heading
-              font.bold: true
-              anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Rectangle {
-              height: Style.space(20)
-              width: coreBadgeLabel.implicitWidth + Style.space(12)
-              radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius) : 3
-              color: Util.alpha(root.foreground, 0.08)
-              border.width: 1
-              border.color: Util.alpha(root.foreground, 0.2)
-              anchors.verticalCenter: parent.verticalCenter
-
-              Text {
-                id: coreBadgeLabel
-                anchors.centerIn: parent
-                text: "MEGAMENU"
-                color: Color.muted
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-            }
-          }
-
           // Space Switcher Tabs + Overflow Dropdown ("▾ More")
           Rectangle {
             id: spaceSwitcherBar
             readonly property real maxAvailableWidth: Math.max(
-              Style.space(240),
-              topRightActions.x - brandRow.width - Style.spacing.md * 2
+              0,
+              topRightActions.x - Style.spacing.md
             )
             readonly property var allSpaces: (root.data && root.data.spaces) ? root.data.spaces : []
-            readonly property bool hasOverflow: allSpaces.length > 4 || spacesFullRowWidth > maxAvailableWidth
-            readonly property real spacesFullRowWidth: {
-              var list = allSpaces
-              var total = Style.space(44) // + button + padding
-              for (var i = 0; i < list.length; i++) {
-                var labelLen = String(list[i].name || "").length
-                total += Math.min(Style.space(150), labelLen * Style.space(7.5) + Style.space(42))
-              }
-              return total
+            FontMetrics {
+              id: tabMetrics
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
             }
+            FontMetrics {
+              id: activeTabMetrics
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+            function tabWidth(space) {
+              var metrics = space.id === root.activeSpaceId ? activeTabMetrics : tabMetrics
+              return Math.ceil(tabMetrics.advanceWidth(space.icon || "󰀻")) +
+                Math.min(Math.ceil(metrics.advanceWidth(space.name)), Style.space(115)) + Style.space(26)
+            }
+            readonly property bool hasOverflow: hiddenSpacesCount > 0
             readonly property var visibleInlineSpaces: {
               var list = allSpaces
-              if (!hasOverflow) return list
-              var maxInline = 3
-              var out = []
-              var activeIncluded = false
-              for (var i = 0; i < list.length && out.length < maxInline; i++) {
-                out.push(list[i])
-                if (list[i].id === root.activeSpaceId) activeIncluded = true
-              }
-              if (!activeIncluded && out.length > 0) {
-                for (var j = 0; j < list.length; j++) {
-                  if (list[j].id === root.activeSpaceId) {
-                    out[out.length - 1] = list[j]
-                    break
-                  }
+              var room = maxAvailableWidth - Style.space(36)
+              var widths = list.map(function(s) { return tabWidth(s) })
+              if (widths.reduce(function(sum,w) { return sum + w }, 0) <= room) return list
+              room -= Style.space(45) + activeTabMetrics.advanceWidth("+" + list.length)
+              var selected = list.findIndex(function(s) { return s.id === root.activeSpaceId })
+              var used = selected >= 0 ? widths[selected] : 0
+              var visible = []
+              for (var i = 0; i < list.length; i++) {
+                if (i !== selected) {
+                  if (used + widths[i] > room) continue
+                  used += widths[i]
                 }
+                visible.push(list[i])
               }
-              return out
+              return visible
             }
-            readonly property int hiddenSpacesCount: Math.max(0, allSpaces.length - visibleInlineSpaces.length)
+            readonly property var hiddenSpaces: {
+              var inlineIds = visibleInlineSpaces.map(function(space) { return space.id })
+              return allSpaces.filter(function(space) { return inlineIds.indexOf(space.id) === -1 })
+            }
+            readonly property int hiddenSpacesCount: hiddenSpaces.length
+            onHasOverflowChanged: if (!hasOverflow) root.spacesDropdownOpen = false
 
-            anchors.left: brandRow.right
-            anchors.leftMargin: Style.spacing.md
+            anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             height: Style.space(36)
             width: Math.min(maxAvailableWidth, spacesRow.implicitWidth + Style.space(8))
@@ -2910,14 +3187,15 @@ Item {
                 delegate: Rectangle {
                   required property var modelData
                   readonly property bool isCurrent: modelData.id === root.activeSpaceId
+                  readonly property color spaceAccent: root.spaceAccentColor(modelData)
                   height: Style.space(28)
                   width: spaceTabRow.implicitWidth + Style.space(16)
                   radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius - 2) : 3
                   color: isCurrent
-                    ? Util.alpha(root.roleColor("green"), 0.18)
+                    ? Util.alpha(spaceAccent, 0.18)
                     : (spaceTabMouse.containsMouse ? Util.alpha(root.foreground, 0.08) : "transparent")
                   border.width: isCurrent ? 1 : 0
-                  border.color: Util.alpha(root.roleColor("green"), 0.55)
+                  border.color: Util.alpha(spaceAccent, 0.55)
 
                   Row {
                     id: spaceTabRow
@@ -2926,7 +3204,7 @@ Item {
 
                     Text {
                       text: modelData.icon || "󰀻"
-                      color: isCurrent ? root.roleColor("green") : Color.muted
+                      color: spaceAccent
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
                       anchors.verticalCenter: parent.verticalCenter
@@ -2937,7 +3215,7 @@ Item {
                       elide: Text.ElideRight
                       textFormat: Text.PlainText
                       text: modelData.name
-                      color: isCurrent ? root.foreground : Color.muted
+                      color: isCurrent ? root.foreground : Util.alpha(root.foreground, 0.82)
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
                       font.bold: isCurrent
@@ -2965,7 +3243,7 @@ Item {
               // Overflow Dropdown Trigger ("▾ +N" or "▾")
               Rectangle {
                 id: spacesOverflowBtn
-                visible: spaceSwitcherBar.hasOverflow || spaceSwitcherBar.allSpaces.length > 2
+                visible: spaceSwitcherBar.hasOverflow
                 height: Style.space(28)
                 width: overflowBtnRow.implicitWidth + Style.space(14)
                 radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius - 2) : 3
@@ -3043,16 +3321,13 @@ Item {
             id: topRightActions
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(28)
             spacing: Style.spacing.xs
 
             Button {
-              text: "󰌌 " + (root.currentGlobalShortcut || root.tr("shortcutSetBtnLabel"))
-              bordered: true
-              tooltipText: root.tr("shortcutBtnTooltip")
-              onClicked: root.openShortcutModal()
-            }
-
-            Button {
+              anchors.verticalCenter: parent.verticalCenter
+              height: parent.height
+              verticalPadding: Style.space(2)
               text: root.tr("addItemBtn")
               bordered: true
               tooltipText: root.tr("addItemTooltip")
@@ -3063,6 +3338,9 @@ Item {
             }
 
             Button {
+              anchors.verticalCenter: parent.verticalCenter
+              height: parent.height
+              verticalPadding: Style.space(2)
               text: root.tr("addCategoryBtn")
               bordered: true
               tooltipText: root.tr("addCategoryTooltip")
@@ -3070,20 +3348,25 @@ Item {
             }
 
             Button {
+              id: moreActionsBtn
+              anchors.verticalCenter: parent.verticalCenter
+              height: parent.height
+              verticalPadding: Style.space(2)
+              iconText: "󰒓"
+              iconSize: Style.font.body
+              bordered: true
+              tooltipText: root.tr("settingsTitle")
+              onClicked: root.openSettings()
+            }
+
+            Button {
+              anchors.verticalCenter: parent.verticalCenter
+              height: parent.height
+              verticalPadding: Style.space(2)
               text: "✕"
               bordered: true
               tooltipText: root.tr("closeTooltip")
               onClicked: root.dismiss()
-            }
-
-            Button {
-              id: moreActionsBtn
-              iconText: "󰅀"
-              iconSize: Style.font.body
-              iconRotation: root.moreActionsOpen ? 180 : 0
-              bordered: true
-              tooltipText: root.tr("moreActionsTooltip")
-              onClicked: root.toggleMoreActions(moreActionsBtn)
             }
           }
         }
@@ -3097,115 +3380,143 @@ Item {
           spacing: Style.space(14)
 
           // Search Box Container
-          Rectangle {
-            width: Math.min(Style.space(760), parent.width)
-            height: Style.space(44)
+          Row {
+            id: searchBarRow
             anchors.horizontalCenter: parent.horizontalCenter
-            radius: Style.cornerRadius > 0 ? Math.max(6, Style.cornerRadius) : 6
-            color: Util.alpha(root.foreground, 0.04)
-            border.width: searchInput.activeFocus ? 1.5 : 1
-            border.color: searchInput.activeFocus
-              ? root.roleColor("green")
-              : Util.alpha(root.foreground, 0.22)
+            spacing: Style.space(18)
 
             Row {
-              anchors.fill: parent
-              anchors.leftMargin: Style.space(14)
-              anchors.rightMargin: Style.space(12)
-              spacing: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(8)
 
               Text {
-                text: "󰍉"
+                anchors.verticalCenter: parent.verticalCenter
+                text: "󱐋"
                 color: root.roleColor("green")
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.title
-                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: Style.font.heading
               }
 
-              TextInput {
-                id: searchInput
-                width: parent.width - Style.space(185)
+              Text {
                 anchors.verticalCenter: parent.verticalCenter
+                text: "MEGAMENU"
                 color: root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.body
-                clip: true
-                selectByMouse: true
-                onTextChanged: {
-                  root.keyboardGridNavActive = false
-                  root.searchQuery = text
-                  root.selectedAppIndex = 0
-                  root.ensureSelectedValid()
-                }
-                Keys.onPressed: function(event) {
-                  root.handleKey(event)
-                }
-
-                Text {
-                  anchors.fill: parent
-                  verticalAlignment: Text.AlignVCenter
-                  text: root.tr("searchPlaceholder")
-                  color: Util.alpha(root.foreground, 0.42)
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  visible: !searchInput.text && !searchInput.PreeditText
-                }
+                font.pixelSize: Style.font.heading
+                font.bold: true
               }
+            }
+
+            Rectangle {
+              width: Math.min(Style.space(760), searchSection.width - Style.space(180))
+              height: Style.space(44)
+              radius: Style.cornerRadius > 0 ? Math.max(6, Style.cornerRadius) : 6
+              color: Util.alpha(root.foreground, 0.04)
+              border.width: searchInput.activeFocus ? 1.5 : 1
+              border.color: searchInput.activeFocus
+                ? root.roleColor("green")
+                : Util.alpha(root.foreground, 0.22)
 
               Row {
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(6)
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(14)
+                anchors.rightMargin: Style.space(12)
+                spacing: Style.space(10)
 
-                Rectangle {
-                  height: Style.space(24)
-                  width: cmdPillLabel.implicitWidth + Style.space(12)
-                  radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius - 2) : 3
-                  color: root.isCommandMode
-                    ? Util.alpha(root.roleColor("green"), 0.22)
-                    : Util.alpha(root.foreground, 0.07)
-                  border.width: 1
-                  border.color: root.isCommandMode
-                    ? root.roleColor("green")
-                    : Util.alpha(root.foreground, 0.16)
+                Text {
+                  text: "󰍉"
+                  color: root.roleColor("green")
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.title
+                  anchors.verticalCenter: parent.verticalCenter
+                }
 
-                  Text {
-                    id: cmdPillLabel
-                    anchors.centerIn: parent
-                    text: "> apps"
-                    color: root.isCommandMode ? root.roleColor("green") : Color.muted
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                TextInput {
+                  id: searchInput
+                  width: parent.width - Style.space(185)
+                  anchors.verticalCenter: parent.verticalCenter
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  clip: true
+                  selectByMouse: true
+                  onTextChanged: {
+                    root.keyboardGridNavActive = false
+                    root.searchQuery = text
+                    root.selectedAppIndex = 0
+                    root.ensureSelectedValid()
+                  }
+                  Keys.priority: Keys.BeforeItem
+                  Keys.onPressed: function(event) {
+                    root.handleKey(event)
                   }
 
-                  MouseArea {
+                  Text {
                     anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                      if (root.isCommandMode) {
-                        searchInput.text = ""
-                      } else {
-                        searchInput.text = "> "
-                        searchInput.forceActiveFocus()
+                    verticalAlignment: Text.AlignVCenter
+                    text: root.tr("searchPlaceholder")
+                    color: Util.alpha(root.foreground, 0.42)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    visible: !searchInput.text && !searchInput.PreeditText
+                  }
+                }
+
+                Row {
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  Rectangle {
+                    height: Style.space(24)
+                    width: cmdPillLabel.implicitWidth + Style.space(12)
+                    radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius - 2) : 3
+                    color: (root.parsedQuery.mode === "commands")
+                      ? Util.alpha(root.roleColor("green"), 0.22)
+                      : Util.alpha(root.foreground, 0.07)
+                    border.width: 1
+                    border.color: (root.parsedQuery.mode === "commands")
+                      ? root.roleColor("green")
+                      : Util.alpha(root.foreground, 0.16)
+
+                    Text {
+                      id: cmdPillLabel
+                      anchors.centerIn: parent
+                      text: "> apps"
+                      color: (root.parsedQuery.mode === "commands") ? root.roleColor("green") : Color.muted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        if ((root.parsedQuery.mode === "commands")) {
+                          searchInput.text = ""
+                        } else {
+                          searchInput.text = "> "
+                          searchInput.forceActiveFocus()
+                        }
                       }
                     }
                   }
-                }
 
-                Rectangle {
-                  height: Style.space(24)
-                  width: escLabel.implicitWidth + Style.space(12)
-                  radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius - 2) : 3
-                  color: Util.alpha(root.foreground, 0.07)
-                  border.width: 1
-                  border.color: Util.alpha(root.foreground, 0.16)
+                  Rectangle {
+                    height: Style.space(24)
+                    width: escLabel.implicitWidth + Style.space(12)
+                    radius: Style.cornerRadius > 0 ? Math.max(3, Style.cornerRadius - 2) : 3
+                    color: Util.alpha(root.foreground, 0.07)
+                    border.width: 1
+                    border.color: Util.alpha(root.foreground, 0.16)
 
-                  Text {
-                    id: escLabel
-                    anchors.centerIn: parent
-                    text: "ESC"
-                    color: Color.muted
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                    Text {
+                      id: escLabel
+                      anchors.centerIn: parent
+                      text: "ESC"
+                      color: Color.muted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
                   }
                 }
               }
@@ -3268,7 +3579,7 @@ Item {
 
                   Text {
                     text: root.tr("filterAll") + " (" + (root.notesSpaceActive ? (root.notesModel ? root.notesModel.length : 0) : root.currentSpaceItems.length) + ")"
-                    color: allPillRect.active ? root.foreground : Color.muted
+                    color: allPillRect.active ? root.foreground : Util.alpha(root.foreground, 0.82)
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: allPillRect.active
@@ -3305,7 +3616,7 @@ Item {
                   id: favPillText
                   anchors.centerIn: parent
                   text: root.tr("filterFavorites") + " (" + favPillRect.favCount + ")"
-                  color: favPillRect.active ? root.roleColor("yellow") : Color.muted
+                  color: favPillRect.active ? root.roleColor("yellow") : Util.alpha(root.foreground, 0.82)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   font.bold: favPillRect.active
@@ -3352,7 +3663,7 @@ Item {
                       elide: Text.ElideRight
                       textFormat: Text.PlainText
                       text: modelData.name
-                      color: catPillRect.active ? root.foreground : Color.muted
+                      color: catPillRect.active ? root.foreground : Util.alpha(root.foreground, 0.82)
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                       font.bold: catPillRect.active
@@ -3377,7 +3688,7 @@ Item {
           id: frequentSection
           width: parent.width
           spacing: Style.space(6)
-          visible: !root.isCommandMode
+          visible: !root.usesResultList
                    && !root.notesSpaceActive
                    && root.searchQuery.trim().length === 0
                    && root.frequentItems.length > 0
@@ -3479,7 +3790,7 @@ Item {
           id: orbitSection
           width: parent.width
           spacing: Style.space(6)
-          visible: !root.isCommandMode
+          visible: !root.usesResultList
                    && !root.notesSpaceActive
                    && root.searchQuery.trim().length === 0
 
@@ -3732,7 +4043,7 @@ Item {
           Flickable {
             id: categoriesFlick
             anchors.fill: parent
-            visible: !root.isCommandMode && !root.notesSpaceActive
+            visible: !root.usesResultList && !root.notesSpaceActive
             contentWidth: categoriesRow.implicitWidth
             contentHeight: height
             clip: true
@@ -3754,7 +4065,7 @@ Item {
 
               readonly property var activeCategoryList: {
                 var baseList = []
-                var searching = String(root.searchQuery || "").trim().length > 0 && !root.isCommandMode
+                var searching = String(root.searchQuery || "").trim().length > 0 && !root.usesResultList
                 if (root.activeFilter !== "all" && root.activeFilter !== "favorites") {
                   for (var i = 0; i < root.currentCategories.length; i++) {
                     if (root.currentCategories[i].id === root.activeFilter) {
@@ -4294,21 +4605,29 @@ Item {
           NotePane {
             id: notePane
             anchors.fill: parent
-            visible: root.notesSpaceActive && !root.isCommandMode
+            visible: root.notesSpaceActive && !root.usesResultList
             notesModel: root.paneNotesModel
             categories: root.currentCategories
             filter: root.activeFilter
             draftText: root.noteDraft ? String(root.noteDraft.text || "") : ""
             currentPath: root.noteDraft && root.noteDraft.path ? String(root.noteDraft.path) : ""
-            readOnly: root.noteReadOnly
-            readOnlyMessage: root.noteReadOnly ? root.tr("notesTooLarge") : ""
+            readonly property bool needsFolder: !currentPath && !(root.data && root.data.notes && root.data.notes.writeRoot)
+            readOnly: root.noteReadOnly || needsFolder
+            readOnlyMessage: needsFolder ? root.tr("noteNeedsFolder") : root.noteReadOnly ? root.tr("notesTooLarge") : ""
             foldersLabel: root.tr("notesFoldersBtn")
             foreground: root.foreground
             fontFamily: root.fontFamily
             searchField: searchInput
             roleColorFor: function (role) { return root.roleColor(role) }
             omawriteLabel: root.tr("notesOpenOmawrite")
-            onNoteChosen: function (path) { root.selectNote(path) }
+            labels: ({
+              noteFindPlaceholder: root.tr("noteFindPlaceholder"),
+              noteFindNone: root.tr("noteFindNone"),
+              noteFindCount: root.tr("noteFindCount"),
+              noteFindNext: root.tr("noteFindNext"),
+              noteFindPrev: root.tr("noteFindPrev")
+            })
+            onNoteChosen: function (path) { root.learnSelection("note:" + path); root.selectNote(path) }
             onPinRequested: function (path) { root.toggleNotePin(path) }
             onDraftEdited: function (text) { root.applyNoteDraftText(text) }
             onSaveRequested: function () { root.saveCurrentNote() }
@@ -4342,7 +4661,7 @@ Item {
           // 4B. System Application Search View (when typing `> query`)
           Rectangle {
             anchors.fill: parent
-            visible: root.isCommandMode
+            visible: root.usesResultList
             radius: Style.cornerRadius > 0 ? Math.max(6, Style.cornerRadius) : 6
             color: Util.alpha(root.foreground, 0.03)
             border.width: 1
@@ -4354,7 +4673,7 @@ Item {
               spacing: Style.space(10)
 
               Text {
-                text: root.tr("systemAppsHeader") + " (" + root.matchedSystemApps.length + ")"
+                text: root.tr(root.isWebMode ? "webTitle" : root.parsedQuery.mode === "notes" ? "noteSearchTitle" : "systemAppsHeader") + " (" + root.matchedSystemApps.length + ")"
                 color: root.roleColor("green")
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -4368,7 +4687,7 @@ Item {
                 Text {
                   anchors.centerIn: parent
                   visible: root.matchedSystemApps.length === 0
-                  text: root.tr("noAppsMatchedText")
+                  text: root.tr(root.isWebMode ? "webNoService" : root.parsedQuery.mode === "notes" ? "noNoteHits" : "noAppsMatchedText")
                   color: Color.muted
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
@@ -4389,13 +4708,14 @@ Item {
                     readonly property string appSub: modelData.subtext || modelData.id || ""
                     readonly property bool isOmarchyEntry: modelData.entryKind === "omarchy"
                     readonly property bool isCommandEntry: modelData.entryKind === "command"
-                    readonly property bool showGlyph: isOmarchyEntry || isCommandEntry
+                    readonly property bool showGlyph: isOmarchyEntry || isCommandEntry || root.isWebMode || modelData.entryKind === "note" || modelData.entryKind === "local"
                     readonly property color entryAccent: isCommandEntry
                       ? root.roleColor("yellow")
                       : (isOmarchyEntry ? root.roleColor("cyan") : root.roleColor("green"))
                     readonly property bool isSelected: index === root.selectedAppIndex
                     width: ListView.view.width
-                    height: Style.space(46)
+                    height: Math.max(Style.space(46), resultLabels.implicitHeight + Style.space(12))
+                    clip: true
                     radius: 5
                     color: (sysAppMouse.containsMouse || isSelected)
                       ? Util.alpha(entryAccent, 0.16)
@@ -4448,6 +4768,7 @@ Item {
                       }
 
                       Column {
+                        id: resultLabels
                         readonly property real pinWidth: pinBtn.visible ? pinBtn.implicitWidth : 0
                         readonly property real gaps: sysAppRow.spacing * (pinBtn.visible ? 2 : 1)
                         width: Math.max(Style.space(40), sysAppRow.width - sysAppIconBox.width - pinWidth - gaps)
@@ -4457,7 +4778,8 @@ Item {
                           width: parent.width
                           elide: Text.ElideRight
                           textFormat: Text.PlainText
-                          text: appName
+                          maximumLineCount: 1
+                          text: (appName).replace(/\s+/g, " ").trim()
                           color: root.foreground
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.bodySmall
@@ -4468,7 +4790,8 @@ Item {
                           width: parent.width
                           elide: Text.ElideRight
                           textFormat: Text.PlainText
-                          text: appSub || modelData.id
+                          maximumLineCount: 1
+                          text: (appSub || modelData.id).replace(/\s+/g, " ").trim()
                           color: Color.muted
                           font.family: root.fontFamily
                           font.pixelSize: Style.font.caption
@@ -4478,7 +4801,7 @@ Item {
                       Button {
                         id: pinBtn
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: !isCommandEntry
+                        visible: !isCommandEntry && modelData.entryKind !== "local" && modelData.entryKind !== "note" && !root.isWebMode
                         text: root.tr("pinToCategoryBtn")
                         bordered: true
                         onClicked: {
@@ -4553,8 +4876,7 @@ Item {
                 text: root.statusBannerText !== ""
                   ? root.statusBannerText
                   : (root.tr("footerActiveSpace") + ": " + root.activeSpaceId.toUpperCase()
-                     + "  |  " + root.tr("footerItems") + ": " + root.currentSpaceItems.length
-                     + "  |  " + root.tr("footerBrowsers") + ": " + root.installedBrowsers.length)
+                     + "  |  " + root.tr("footerItems") + ": " + root.currentSpaceItems.length)
                 color: root.statusBannerText !== "" ? root.roleColor("green") : Color.muted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -5081,19 +5403,20 @@ Item {
           }
 
           Repeater {
-            model: (root.data && root.data.spaces) ? root.data.spaces : []
+            model: spaceSwitcherBar.hiddenSpaces
 
             delegate: Rectangle {
               required property var modelData
               readonly property bool isCurrent: modelData.id === root.activeSpaceId
+              readonly property color spaceAccent: root.spaceAccentColor(modelData)
               width: spacesDropdownCol.width
               height: Style.space(32)
               radius: 4
               color: isCurrent
-                ? Util.alpha(root.roleColor("green"), 0.18)
+                ? Util.alpha(spaceAccent, 0.18)
                 : (spaceDropRowMouse.containsMouse ? root.selectedBackground : "transparent")
               border.width: isCurrent ? 1 : 0
-              border.color: Util.alpha(root.roleColor("green"), 0.5)
+              border.color: Util.alpha(spaceAccent, 0.5)
 
               Row {
                 anchors.left: parent.left
@@ -5103,9 +5426,7 @@ Item {
 
                 Text {
                   text: modelData.icon || "󰀻"
-                  color: isCurrent
-                    ? root.roleColor("green")
-                    : (spaceDropRowMouse.containsMouse ? root.selectedText : Color.muted)
+                  color: spaceAccent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                   anchors.verticalCenter: parent.verticalCenter
@@ -5171,154 +5492,23 @@ Item {
             }
           }
 
-          Rectangle {
-            width: spacesDropdownCol.width
-            height: 1
-            color: Util.alpha(root.foreground, 0.14)
-          }
 
-          Rectangle {
-            width: spacesDropdownCol.width
-            height: Style.space(30)
-            radius: 4
-            color: addSpaceDropMouse.containsMouse ? root.selectedBackground : "transparent"
-
-            Text {
-              anchors.left: parent.left
-              anchors.leftMargin: Style.space(8)
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.tr("spacesAddAction")
-              color: addSpaceDropMouse.containsMouse ? root.selectedText : root.roleColor("green")
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-
-            MouseArea {
-              id: addSpaceDropMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.openSpaceModal(null)
-            }
-          }
         }
       }
 
       // ============================================================
-      // 6C. FLOATING "MORE ACTIONS" MENU (top bar)
-      // ============================================================
-      Rectangle {
-        id: moreActionsPopup
-        visible: root.moreActionsOpen
-        x: root.moreActionsX
-        y: root.moreActionsY
-        width: Style.space(220)
-        height: moreActionsCol.implicitHeight + Style.space(16)
-        radius: Style.cornerRadius > 0 ? Math.max(6, Style.cornerRadius) : 6
-        color: Color.popups.background
-        border.width: 1.5
-        border.color: Color.popups.border
+      SettingsPage {
+        id: settingsPage
+        anchors.fill: parent
         z: 55
-
-        MouseArea {
-          anchors.fill: parent
-          acceptedButtons: Qt.AllButtons
-        }
-
-        Column {
-          id: moreActionsCol
-          anchors.fill: parent
-          anchors.margins: Style.space(8)
-          spacing: Style.space(4)
-
-          Rectangle {
-            width: moreActionsCol.width
-            height: Style.space(32)
-            radius: 4
-            color: browserHostMenuMouse.containsMouse ? root.selectedBackground : "transparent"
-
-            Text {
-              anchors.left: parent.left
-              anchors.leftMargin: Style.space(8)
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.browserHostRegistered ? root.tr("browserHostBtnOn") : root.tr("browserHostBtn")
-              color: browserHostMenuMouse.containsMouse ? root.selectedText : root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            MouseArea {
-              id: browserHostMenuMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                root.moreActionsOpen = false
-                root.registerBrowserHost()
-              }
-            }
-          }
-
-          Rectangle {
-            width: moreActionsCol.width
-            height: Style.space(32)
-            radius: 4
-            color: langMenuMouse.containsMouse ? root.selectedBackground : "transparent"
-
-            Text {
-              anchors.left: parent.left
-              anchors.leftMargin: Style.space(8)
-              anchors.verticalCenter: parent.verticalCenter
-              text: "󰗊 " + root.activeLang.toUpperCase() + (root.languagePref === "auto" ? " (A)" : "")
-              color: langMenuMouse.containsMouse ? root.selectedText : root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            MouseArea {
-              id: langMenuMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                root.moreActionsOpen = false
-                root.cycleLanguage()
-              }
-            }
-          }
-
-          Rectangle {
-            width: moreActionsCol.width
-            height: Style.space(32)
-            radius: 4
-            color: importMenuMouse.containsMouse ? root.selectedBackground : "transparent"
-
-            Text {
-              anchors.left: parent.left
-              anchors.leftMargin: Style.space(8)
-              anchors.verticalCenter: parent.verticalCenter
-              text: root.tr("importBtn")
-              color: importMenuMouse.containsMouse ? root.selectedText : root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            MouseArea {
-              id: importMenuMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                root.moreActionsOpen = false
-                root.openImportBookmarksModal()
-              }
-            }
-          }
+        visible: root.moreActionsOpen
+        menu: root
+        onClosed: {
+          root.moreActionsOpen = false
+          searchInput.forceActiveFocus()
         }
       }
 
-      // ============================================================
       // 7. MODALS OVERLAY (Add/Edit Item, Category, Space, Import)
       // ============================================================
       Rectangle {
@@ -6047,7 +6237,7 @@ Item {
         // ------------------------------------------------------------
         BorderSurface {
           visible: root.activeModal === "editSpace"
-          width: Math.min(Style.space(420), parent.width - Style.space(40))
+          width: Math.min(Style.space(480), parent.width - Style.space(40))
           height: spaceModalCol.implicitHeight + Style.space(36)
           anchors.centerIn: parent
           radius: root.cornerRadius
@@ -6098,6 +6288,32 @@ Item {
                   text: root.formSpaceIcon
                   onTextChanged: root.formSpaceIcon = text
                 }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: 4
+              Text {
+                text: root.tr("fieldZenSpace")
+                color: Color.muted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              TextField {
+                width: parent.width
+                placeholderText: root.tr("fieldZenSpacePlaceholder")
+                text: root.formSpaceZenSpace
+                onTextChanged: root.formSpaceZenSpace = text
+              }
+              Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: root.tr("fieldZenSpaceHint")
+                color: Color.muted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                lineHeight: 1.2
               }
             }
 
@@ -6308,7 +6524,7 @@ Item {
         // Modal E: Global Keyboard Shortcut (Spotlight Hotkey)
         // ----------------------------------------------------------
         BorderSurface {
-          width: Style.space(520)
+          width: Math.min(Style.space(580), parent.width - Style.space(40))
           height: shortcutCol.implicitHeight + Style.space(44)
           anchors.centerIn: parent
           visible: root.activeModal === "shortcut"
@@ -6317,12 +6533,16 @@ Item {
           borderSpec: root.borderSpec
           padding: Style.space(22)
 
-          MouseArea { anchors.fill: parent }
+          MouseArea {
+            anchors.fill: parent
+            z: -1
+            acceptedButtons: Qt.LeftButton
+          }
 
           Column {
             id: shortcutCol
             width: parent.width
-            spacing: Style.space(14)
+            spacing: Style.space(16)
 
             Text {
               text: root.tr("modalShortcutTitle")
@@ -6339,11 +6559,12 @@ Item {
               color: Color.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
+              lineHeight: 1.25
             }
 
             Column {
               width: parent.width
-              spacing: 4
+              spacing: Style.space(6)
               Text {
                 text: root.tr("fieldShortcutCombo")
                 color: Color.muted
@@ -6352,6 +6573,7 @@ Item {
               }
               TextField {
                 width: parent.width
+                height: Style.space(36)
                 placeholderText: "SUPER + M"
                 text: root.formShortcutCombo
                 onTextChanged: root.formShortcutCombo = text
@@ -6360,7 +6582,7 @@ Item {
 
             Column {
               width: parent.width
-              spacing: Style.space(6)
+              spacing: Style.space(8)
               Text {
                 text: root.tr("shortcutPresetsLabel")
                 color: Color.muted
@@ -6377,6 +6599,8 @@ Item {
 
                   delegate: Button {
                     required property string modelData
+                    height: Style.space(32)
+                    verticalPadding: Style.space(4)
                     text: modelData
                     bordered: true
                     selected: root.formShortcutCombo.trim().toUpperCase() === modelData
@@ -6391,21 +6615,35 @@ Item {
               spacing: Style.space(8)
 
               Button {
+                id: globalNoneBtn
+                height: Style.space(32)
+                verticalPadding: Style.space(4)
                 text: root.tr("shortcutNoneBtn")
                 bordered: true
                 visible: root.currentGlobalShortcut !== ""
                 onClicked: root.applyGlobalShortcut("", "remove")
               }
 
-              Item { width: Style.space(10); height: 1 }
+              Item {
+                width: Math.max(0, parent.width
+                  - (globalNoneBtn.visible ? globalNoneBtn.width + Style.space(8) : 0)
+                  - cancelBtnW.width - Style.space(8) - saveBtnW.width)
+                height: 1
+              }
 
               Button {
+                id: cancelBtnW
+                height: Style.space(32)
+                verticalPadding: Style.space(4)
                 text: root.tr("btnCancel")
                 bordered: true
                 onClicked: root.activeModal = ""
               }
 
               Button {
+                id: saveBtnW
+                height: Style.space(32)
+                verticalPadding: Style.space(4)
                 text: root.tr("shortcutSaveBtn")
                 bordered: true
                 selected: true
@@ -6413,9 +6651,15 @@ Item {
               }
             }
 
+            Rectangle {
+              width: parent.width
+              height: 1
+              color: Util.alpha(root.foreground, 0.14)
+            }
+
             Column {
               width: parent.width
-              spacing: 4
+              spacing: Style.space(6)
               Text {
                 text: root.tr("shortcutNoteLabel")
                 color: Color.muted
@@ -6424,6 +6668,7 @@ Item {
               }
               TextField {
                 width: parent.width
+                height: Style.space(36)
                 placeholderText: "SUPER + N"
                 text: root.formNoteShortcutCombo
                 onTextChanged: root.formNoteShortcutCombo = text
@@ -6435,6 +6680,8 @@ Item {
               spacing: Style.space(8)
 
               Button {
+                height: Style.space(32)
+                verticalPadding: Style.space(4)
                 text: "SUPER + N"
                 bordered: true
                 selected: root.formNoteShortcutCombo.trim().toUpperCase() === "SUPER + N"
@@ -6447,15 +6694,24 @@ Item {
               spacing: Style.space(8)
 
               Button {
+                id: noteNoneBtn
+                height: Style.space(32)
+                verticalPadding: Style.space(4)
                 text: root.tr("shortcutNoteNoneBtn")
                 bordered: true
                 visible: root.currentNoteShortcut !== ""
                 onClicked: root.applyNoteShortcut("", "note-remove")
               }
 
-              Item { width: Style.space(10); height: 1 }
+              Item {
+                width: Math.max(0, parent.width - (noteNoneBtn.visible ? noteNoneBtn.width + Style.space(8) : 0) - noteSaveBtn.width)
+                height: 1
+              }
 
               Button {
+                id: noteSaveBtn
+                height: Style.space(32)
+                verticalPadding: Style.space(4)
                 text: root.tr("shortcutNoteSaveBtn")
                 bordered: true
                 selected: true
