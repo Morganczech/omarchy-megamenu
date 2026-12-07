@@ -147,7 +147,7 @@ Two pieces are required: the **browser extension** (saves the tab) and the **loc
 
 #### 2. Register the local helper
 
-Open Megamenu and click **Page save** / **Ukládání stránek** in the **▾** menu (hover explains that the add-on is still required). Or from a terminal:
+Open Megamenu and click **Page save** / **Ukládání stránek** in **Settings**. Or from a terminal:
 
 ```bash
 python3 ~/.config/omarchy/plugins/gruut.megamenu/scripts/install-browser-host.py --firefox-only
@@ -165,7 +165,9 @@ When the button shows **Page save on** / **Ukládání zapnuto**, Firefox and Ze
 
 The toolbar button shows the page title, then a space (**Seznam čtení** first) and a category. Saving the same URL into the same space again does not create a duplicate. Favicons are fetched the next time Megamenu opens.
 
-`python3 scripts/install-browser-host.py --remove` deletes the host registration. It does not remove the extension from the browser.
+Click **Page save on** in Settings again to disable page saving, or run `python3 scripts/install-browser-host.py --disable`. The browser manifests stay in place, and the helper refuses to list spaces or save pages while disabled. Click **Page save** again to re-enable it.
+
+For complete removal, run `python3 scripts/install-browser-host.py --remove` to disable the helper and print the registration paths. Review each reported manifest and remove it manually if it still points to this installation. Manage the extension itself in your browser.
 
 ### Add a shell command
 
@@ -222,6 +224,8 @@ The **Note** space keeps your own notes as plain Markdown files.
 - **`SUPER + N` is opt-in:** open the shortcut dialog from the top bar and turn on the note shortcut row. Nothing is written to `bindings.lua` until you do. It opens a new note even when Megamenu is already open.
 - **Settings:** open the gear to change language, menu font (Nerd Font monospace), shortcuts, page-save helper, bookmark import, smart search, notes folders/index, and web search defaults.
 
+Saving an existing note keeps the previous file as a hidden `.meganote-*.md` recovery copy beside the note. An external editor that already has the previous file open can still finish writing to that copy. Copies stay on disk until you remove them. If a revision changed during publication, MegaMenu displays the recovery path.
+
 Notes are files you own. Removing the plugin does not delete them.
 
 ## Requirements & Dependencies
@@ -230,7 +234,7 @@ Notes are files you own. Removing the plugin does not delete them.
 - **Standard system utilities included with Omarchy:**
   - `python3` (standard library `sqlite3`, `json`, `html.parser` for bookmark importing, opt-in shortcut management, and the browser save host)
   - `curl` (caches website favicons into `~/.local/share/omarchy-megamenu/favicons/`)
-  - `wl-copy` (copies URLs and Desktop IDs to the Wayland clipboard)
+  - `wl-copy` and `wl-paste` (Wayland clipboard access)
   - `xdg-open` and `gtk-launch` (launches URLs and `.desktop` applications)
   - `xdg-terminal-exec` (opens the default terminal for saved commands)
 - **Data storage:** Bookmarks, categories, and saved commands stay on this computer in `~/.local/share/omarchy-megamenu/data.json`.

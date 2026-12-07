@@ -97,6 +97,7 @@ Item {
   property int selectedAppIndex: 0
   property bool keyboardGridNavActive: false
   property string statusBannerText: ""
+  property string noteRecoveryPath: ""
 
   // Context Menu & Spaces Dropdown state
   property bool contextMenuOpen: false
@@ -530,6 +531,10 @@ Item {
       if (target || screens.length) panel.screen = target || screens[0]
     }
     root.opened = true
+    if (root.noteRecoveryPath) {
+      root.showStatus(root.tr("notesRecoverySaved") + " " + root.noteRecoveryPath)
+      root.noteRecoveryPath = ""
+    }
     root.contextMenuOpen = false
     root.spacesDropdownOpen = false
     root.moreActionsOpen = false
@@ -910,6 +915,10 @@ Item {
   function saveCurrentNote(done) {
     root.captureNoteEditor()
     var draft = root.noteDraft || root.emptyNoteDraft()
+    if (!draft.dirty && draft.path) {
+      if (done) done(true)
+      return
+    }
     var text = String(draft.text || "")
     if (!text.trim()) {
       if (root.noteReadOnly) {
@@ -986,6 +995,11 @@ Item {
         }
         if (done) done(false)
         return
+      }
+      if (res.recoveryPath) {
+        var recoveryPath = String(res.recoveryPath)
+        if (root.opened) root.showStatus(root.tr("notesRecoverySaved") + " " + recoveryPath)
+        else root.noteRecoveryPath = recoveryPath
       }
       var savedPath = String(res.path || path)
       var savedMtime = Number(res.mtime) || 0
@@ -2395,15 +2409,18 @@ Item {
     browserHostProc.running = true
   }
 
-  function registerBrowserHost() {
-    if (browserHostProc.running && browserHostProc.pendingMode === "register") return
-    browserHostProc.pendingMode = "register"
-    browserHostProc.command = [
+  function toggleBrowserHost() {
+    if (browserHostProc.running) return
+    var disabling = root.browserHostRegistered
+    browserHostProc.pendingMode = disabling ? "disable" : "register"
+    var args = [
       "python3",
       root.pluginDir + "/scripts/install-browser-host.py",
       "--firefox-only",
       "--json"
     ]
+    if (disabling) args.push("--disable")
+    browserHostProc.command = args
     browserHostProc.running = true
   }
 
@@ -3014,15 +3031,18 @@ Item {
         res = JSON.parse(raw)
       } catch (e) {}
       if (res && res.ok) {
-        root.browserHostRegistered = res.registered === true
+        root.browserHostRegistered = res.registered === true && res.enabled === true
         if (browserHostProc.pendingMode === "register") {
           root.showStatus(root.tr("statusBrowserHostSaved"))
+        } else if (browserHostProc.pendingMode === "disable") {
+          root.showStatus(root.tr("statusBrowserHostDisabled"))
         }
         return
       }
-      if (browserHostProc.pendingMode === "register") {
+      if (browserHostProc.pendingMode !== "status") {
         var detail = (res && res.error) ? res.error : String(browserHostErr.text || "").trim()
-        root.showStatus(root.tr("statusBrowserHostError") + (detail || "unknown error"))
+        var key = browserHostProc.pendingMode === "disable" ? "statusBrowserHostDisableError" : "statusBrowserHostError"
+        root.showStatus(root.tr(key) + (detail || "unknown error"))
       }
     }
   }
@@ -3565,6 +3585,17 @@ Item {
 
                 TextInput {
                   id: searchInput
+                  // Keep Qt's underlying control read-only so EditableText.PasteText
+                  // cannot read the clipboard on the shell thread.
+                  readOnly: true
+                  cursorVisible: searchInput.activeFocus
+                  ClipboardPaste {
+                    id: searchInputClipboard
+                    field: searchInput
+                    menu: root
+                    limit: 2048
+                  }
+                  Keys.onShortcutOverride: function (event) { searchInputClipboard.override(event) }
                   width: parent.width - Style.space(185)
                   anchors.verticalCenter: parent.verticalCenter
                   color: root.foreground
@@ -3580,7 +3611,10 @@ Item {
                   }
                   Keys.priority: Keys.BeforeItem
                   Keys.onPressed: function(event) {
+                    if (searchInputClipboard.handleShortcut(event)) return
                     root.handleKey(event)
+                    if (event.accepted) return
+                    searchInputClipboard.handleEdit(event)
                   }
 
                   Text {
@@ -4735,6 +4769,7 @@ Item {
           }
 
           NotePane {
+            menu: root
             id: notePane
             anchors.fill: parent
             visible: root.notesSpaceActive && !root.usesResultList
@@ -5738,7 +5773,8 @@ Item {
                 font.pixelSize: Style.font.caption
               }
 
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width
                 placeholderText: root.tr("searchAppPlaceholder")
                 text: root.formAppSearchQuery
@@ -5822,7 +5858,8 @@ Item {
                 width: (parent.width - Style.space(10)) / 2
                 spacing: 4
                 Text { text: root.tr("fieldTitle"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   id: itemTitleInput
                   width: parent.width
                   placeholderText: root.tr("fieldTitlePlaceholder")
@@ -5835,7 +5872,8 @@ Item {
                 width: (parent.width - Style.space(10)) / 2
                 spacing: 4
                 Text { text: root.tr("fieldSubtitle"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   width: parent.width
                   placeholderText: root.tr("fieldSubtitlePlaceholder")
                   text: root.formItemSubtitle
@@ -5854,7 +5892,8 @@ Item {
                 width: parent.width
                 spacing: 4
                 Text { text: root.tr("fieldCommand"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   width: parent.width
                   placeholderText: root.tr("fieldCommandPlaceholder")
                   text: root.formItemCommand
@@ -5866,7 +5905,8 @@ Item {
                 width: parent.width
                 spacing: 4
                 Text { text: root.tr("fieldCwd"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   width: parent.width
                   placeholderText: root.tr("fieldCwdPlaceholder")
                   text: root.formItemCwd
@@ -5899,7 +5939,8 @@ Item {
               spacing: 4
               visible: root.formItemType === "url" && !root.formEditingNote
               Text { text: root.tr("fieldUrl"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width
                 placeholderText: "https://..."
                 text: root.formItemUrl
@@ -6005,7 +6046,8 @@ Item {
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
-                    TextField {
+                    PasteTextField {
+                      pasteMenu: root
                       width: parent.width
                       placeholderText: "Live / Work"
                       text: root.formItemBadgeText
@@ -6025,7 +6067,8 @@ Item {
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                     }
-                    TextField {
+                    PasteTextField {
+                      pasteMenu: root
                       width: parent.width
                       placeholderText: "󰊤"
                       text: root.formItemIconValue
@@ -6183,7 +6226,8 @@ Item {
                 width: parent.width - Style.space(90)
                 spacing: 4
                 Text { text: root.tr("fieldCategoryName"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   id: catNameInput
                   width: parent.width
                   placeholderText: root.tr("fieldCategoryPlaceholder")
@@ -6196,7 +6240,8 @@ Item {
                 width: Style.space(80)
                 spacing: 4
                 Text { text: root.tr("fieldIcon"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   width: parent.width
                   placeholderText: "󰉋"
                   text: root.formCategoryIcon
@@ -6218,7 +6263,8 @@ Item {
                 font.pixelSize: Style.font.caption
               }
 
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width
                 placeholderText: root.formCategoryType === "github" ? root.tr("fieldFeedUrlGithubPlaceholder") : root.tr("fieldFeedUrlRssPlaceholder")
                 text: root.formCategoryFeedUrl
@@ -6401,7 +6447,8 @@ Item {
                 width: parent.width - Style.space(90)
                 spacing: 4
                 Text { text: root.tr("fieldSpaceName"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   id: spaceNameInput
                   width: parent.width
                   placeholderText: root.tr("fieldSpacePlaceholder")
@@ -6414,7 +6461,8 @@ Item {
                 width: Style.space(80)
                 spacing: 4
                 Text { text: root.tr("fieldIcon"); color: Commons.Color.muted; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
-                TextField {
+                PasteTextField {
+                  pasteMenu: root
                   width: parent.width
                   placeholderText: "󰀻"
                   text: root.formSpaceIcon
@@ -6432,7 +6480,8 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width
                 placeholderText: root.tr("fieldZenSpacePlaceholder")
                 text: root.formSpaceZenSpace
@@ -6703,7 +6752,8 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width
                 height: Style.space(36)
                 placeholderText: "SUPER + M"
@@ -6798,7 +6848,8 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width
                 height: Style.space(36)
                 placeholderText: "SUPER + N"
@@ -6893,7 +6944,8 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 id: noteWriteRootInput
                 width: parent.width
                 placeholderText: root.tr("notesAddRootPlaceholder")
@@ -6933,7 +6985,8 @@ Item {
                     width: noteRootsCol.width
                     spacing: Style.space(8)
 
-                    TextField {
+                    PasteTextField {
+                      pasteMenu: root
                       width: parent.width - removeRootBtn.implicitWidth - parent.spacing
                       Component.onCompleted: text = path
                       onTextChanged: {
@@ -6957,7 +7010,8 @@ Item {
               width: parent.width
               spacing: Style.space(8)
 
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 width: parent.width - addRootBtn.implicitWidth - parent.spacing
                 placeholderText: root.tr("notesAddRootPlaceholder")
                 text: root.formNoteRootAdd
@@ -7051,7 +7105,8 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
-              TextField {
+              PasteTextField {
+                pasteMenu: root
                 id: noteRenameInput
                 width: parent.width
                 text: root.formNoteFilename

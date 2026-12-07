@@ -12,6 +12,7 @@ BODY_CAP = 1048576
 TITLE_CAP = 65536
 SCAN_CAP = 2000
 RENAME_NOREPLACE = 1
+RENAME_EXCHANGE = 2
 
 
 def _roots(request):
@@ -121,20 +122,30 @@ def _open_note(parent_fd, name):
         raise
 
 
-def _rename_noreplace(parent_fd, source, dest):
-    # Linux/Omarchy: a pre-check followed by os.rename would still overwrite
-    # a destination created concurrently. Fail closed if unavailable.
+def _rename_atomic(parent_fd, source, dest, flags):
     libc = ctypes.CDLL(None, use_errno=True)
     try:
         renameat2 = libc.renameat2
     except AttributeError:
-        raise OSError(errno.ENOSYS, "atomic no-replace rename is unavailable") from None
+        raise OSError(errno.ENOSYS, "atomic rename is unavailable") from None
     renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
                          ctypes.c_char_p, ctypes.c_uint]
     renameat2.restype = ctypes.c_int
-    if renameat2(parent_fd, os.fsencode(source), parent_fd, os.fsencode(dest), RENAME_NOREPLACE) != 0:
+    if renameat2(parent_fd, os.fsencode(source), parent_fd, os.fsencode(dest), flags) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), dest)
+
+
+def _rename_noreplace(parent_fd, source, dest):
+    _rename_atomic(parent_fd, source, dest, RENAME_NOREPLACE)
+
+
+def _exchange_note(parent_fd, source, dest):
+    _rename_atomic(parent_fd, source, dest, RENAME_EXCHANGE)
+
+
+def _revision(st):
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, stat.S_IFMT(st.st_mode)
 
 
 def _title(prefix, stem):
@@ -295,7 +306,7 @@ def _write(request):
     if frontmatter:
         text = frontmatter + ("" if frontmatter.endswith("\n") else "\n") + body
     # create replaces nothing: a file that appeared after the last scan keeps
-    # its contents. An update replaces only the revision the editor last read.
+    # its contents. An update preserves any unexpected revision it displaces.
     create = request.get("create") is True
     parent_fd = None
     tmp = None
@@ -315,8 +326,9 @@ def _write(request):
                 return {"ok": False, "error": "unreadable"}
             if current.st_mtime_ns != expected:
                 return {"ok": False, "error": "conflict", "mtime": int(current.st_mtime), "mtimeNs": _mtime_ns(current)}
+            original_revision = _revision(current)
         for attempt in range(100):
-            candidate = ".meganote-" + secrets.token_hex(16)
+            candidate = ".meganote-" + secrets.token_hex(16) + ".md"
             try:
                 fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                              os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent_fd)
@@ -334,19 +346,39 @@ def _write(request):
             mtime = int(written.st_mtime)
             mtime_ns = _mtime_ns(written)
         if not create:
-            # The editor's revision is in nanoseconds. Check it again on the
-            # directory entry that replace is about to swap out.
+            # Refuse conflicts that are already visible before publication.
             try:
                 current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             except FileNotFoundError:
                 return {"ok": False, "error": "missing"}
-            if not stat.S_ISREG(current.st_mode) or current.st_mtime_ns != expected:
+            if _revision(current) != original_revision:
                 return {"ok": False, "error": "conflict", "mtime": int(current.st_mtime), "mtimeNs": _mtime_ns(current)}
+        result = {"ok": True, "path": path, "mtime": mtime, "mtimeNs": mtime_ns}
         if create:
             _rename_noreplace(parent_fd, tmp, name)
+            tmp = None
         else:
-            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        tmp = None
+            # Atomically publish the draft and retain the exact entry it
+            # displaced. Never roll back over an intervening external save.
+            try:
+                _exchange_note(parent_fd, tmp, name)
+            except FileNotFoundError:
+                try:
+                    os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return {"ok": False, "error": "missing"}
+                raise
+            # An external editor may still hold the old inode open. Keep its
+            # pathname even when it matches the last revision we checked.
+            displaced = tmp
+            tmp = None
+            try:
+                actual = os.stat(displaced, dir_fd=parent_fd, follow_symlinks=False)
+                if _revision(actual) != original_revision:
+                    result["recoveryPath"] = os.path.join(os.path.dirname(path), displaced)
+            except OSError:
+                result["recoveryPath"] = os.path.join(os.path.dirname(path), displaced)
+        return result
     except FileExistsError:
         return {"ok": False, "error": "exists"}
     except OSError as exc:
@@ -361,7 +393,6 @@ def _write(request):
                         pass
             finally:
                 os.close(parent_fd)
-    return {"ok": True, "path": path, "mtime": mtime, "mtimeNs": mtime_ns}
 
 
 def _rename(request):

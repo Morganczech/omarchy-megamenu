@@ -118,17 +118,17 @@ class NotesHelperTest(unittest.TestCase):
                         os.rename(target, moved)
                         os.symlink(outside, target)
                     original_open = notes._open_parent
-                    original_replace = os.replace
+                    original_exchange = notes._exchange_note
                     def open_parent(value):
                         if stage == "before_open":
                             swap()
                         return original_open(value)
-                    def replace(src, dst, **kwargs):
+                    def exchange(parent_fd, src, dst):
                         swap()
                         if stage == "failed_replace":
                             raise OSError("injected failure")
-                        return original_replace(src, dst, **kwargs)
-                    with mock.patch.object(notes, "_open_parent", side_effect=open_parent), mock.patch.object(notes.os, "replace", side_effect=replace):
+                        return original_exchange(parent_fd, src, dst)
+                    with mock.patch.object(notes, "_open_parent", side_effect=open_parent), mock.patch.object(notes, "_exchange_note", side_effect=exchange):
                         result = notes.handle({
                             "cmd": "write", "roots": [root], "path": path, "body": "saved",
                             "expectedMtimeNs": expected,
@@ -136,9 +136,14 @@ class NotesHelperTest(unittest.TestCase):
                     self.assertEqual(result["ok"], stage == "before_replace")
                     with open(victim) as handle:
                         self.assertEqual(handle.read(), "keep")
-                    for folder, dirs, files in os.walk(base):
-                        self.assertFalse(any(name.startswith(".meganote-") for name in files))
+                    backups = [os.path.join(folder, name)
+                               for folder, _, files in os.walk(base)
+                               for name in files if name.startswith(".meganote-")]
+                    self.assertEqual(len(backups), int(result["ok"]))
                     if result["ok"]:
+                        with open(backups[0]) as handle:
+                            self.assertEqual(handle.read(), "old\n")
+
                         saved = os.path.join(moved, "sub", "finance.md") if component != "nested" else os.path.join(moved, "finance.md")
                         with open(saved) as handle:
                             self.assertEqual(handle.read(), "saved")

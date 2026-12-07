@@ -321,7 +321,8 @@ Controls.ScrollView {
         contentItem: Text { text: parent.text; color: page.menu.foreground; font.family: page.menu.fontFamily; font.pixelSize: Style.font.body; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
       }
     }
-    Controls.TextField {
+    PasteTextField {
+      pasteMenu: page.menu
       id: nameInput
       width: parent.width
       maximumLength: 64
@@ -330,7 +331,8 @@ Controls.ScrollView {
       placeholderTextColor: Qt.rgba(page.menu.foreground.r, page.menu.foreground.g, page.menu.foreground.b, 0.5)
       background: Rectangle { radius: Math.max(6, page.menu.cornerRadius); color: page.fieldFill; border.width: 1; border.color: page.fieldBorder }
     }
-    Controls.TextField {
+    PasteTextField {
+      pasteMenu: page.menu
       id: aliasInput
       width: parent.width
       maximumLength: 16
@@ -339,7 +341,8 @@ Controls.ScrollView {
       placeholderTextColor: Qt.rgba(page.menu.foreground.r, page.menu.foreground.g, page.menu.foreground.b, 0.5)
       background: Rectangle { radius: Math.max(6, page.menu.cornerRadius); color: page.fieldFill; border.width: 1; border.color: page.fieldBorder }
     }
-    Controls.TextField {
+    PasteTextField {
+      pasteMenu: page.menu
       id: templateInput
       width: parent.width
       maximumLength: 2048
@@ -348,7 +351,8 @@ Controls.ScrollView {
       placeholderTextColor: Qt.rgba(page.menu.foreground.r, page.menu.foreground.g, page.menu.foreground.b, 0.5)
       background: Rectangle { radius: Math.max(6, page.menu.cornerRadius); color: page.fieldFill; border.width: 1; border.color: page.fieldBorder }
     }
-    Controls.TextField {
+    PasteTextField {
+      pasteMenu: page.menu
       id: iconInput
       width: parent.width
       maximumLength: 12

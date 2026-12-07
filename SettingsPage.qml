@@ -341,7 +341,7 @@ FocusScope {
                                 else if (modelData.action === "font")
                                     page.menu.cycleMenuFont();
                                 else if (modelData.action === "register")
-                                    page.menu.registerBrowserHost();
+                                    page.menu.toggleBrowserHost();
                                 else {
                                     page.closed();
                                     if (modelData.action === "shortcut")
@@ -495,7 +495,8 @@ FocusScope {
                             font.family: page.menu.fontFamily
                         }
                     }
-                    Controls.TextField {
+                    PasteTextField {
+                      pasteMenu: page.menu
                         id: aliasInput
                         width: parent.width
                         maximumLength: 80
