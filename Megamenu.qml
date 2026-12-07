@@ -3585,6 +3585,10 @@ Item {
 
                 TextInput {
                   id: searchInput
+                  // Keep Qt's underlying control read-only so EditableText.PasteText
+                  // cannot read the clipboard on the shell thread.
+                  readOnly: true
+                  cursorVisible: searchInput.activeFocus
                   ClipboardPaste {
                     id: searchInputClipboard
                     field: searchInput
@@ -3607,8 +3611,10 @@ Item {
                   }
                   Keys.priority: Keys.BeforeItem
                   Keys.onPressed: function(event) {
-                    if (searchInputClipboard.handle(event)) return
+                    if (searchInputClipboard.handleShortcut(event)) return
                     root.handleKey(event)
+                    if (event.accepted) return
+                    searchInputClipboard.handleEdit(event)
                   }
 
                   Text {

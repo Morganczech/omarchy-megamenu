@@ -4,6 +4,13 @@ import QtQuick.Controls
 TextField {
   id: input
   required property var pasteMenu
+  property alias writable: clipboard.writable
+
+  // Keep the underlying Qt control read-only so Qt's accessibility bridge
+  // never exposes EditableText.PasteText on the shell thread.
+  readOnly: true
+  cursorVisible: clipboard.writable && input.activeFocus
+  selectByMouse: true
 
   ClipboardPaste {
     id: clipboard

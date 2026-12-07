@@ -364,6 +364,9 @@ Item {
 
           TextField {
             id: findInput
+            readOnly: true
+            cursorVisible: findInput.activeFocus
+            selectByMouse: true
             ClipboardPaste {
               id: findInputClipboard
               field: findInput
@@ -390,7 +393,7 @@ Item {
               if (pane.findMatches.length) pane.revealFindMatch(0)
             }
             Keys.onPressed: function (event) {
-              if (findInputClipboard.handle(event)) return
+              if (findInputClipboard.handleShortcut(event)) return
               var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
               if (event.key === Qt.Key_Escape) {
                 pane.closeFind()
@@ -407,7 +410,9 @@ Item {
                 if (event.modifiers & Qt.ShiftModifier) pane.findPrev()
                 else pane.findNext()
                 event.accepted = true
+                return
               }
+              findInputClipboard.handleEdit(event)
             }
           }
 
@@ -476,12 +481,18 @@ Item {
             menu: pane.menu
             limit: 1048576
             revision: pane.menu.noteDraftToken
+            writable: !pane.readOnly
+            multiline: true
           }
           ContextMenu.menu: editorClipboard.editMenu
           width: Math.max(0, editorScroll.availableWidth)
           wrapMode: TextArea.Wrap
           selectByMouse: true
-          readOnly: pane.readOnly
+          selectByKeyboard: true
+          // Keep Qt's underlying control read-only so EditableText.PasteText
+          // cannot bypass the bounded helper on the shell thread.
+          readOnly: true
+          cursorVisible: !pane.readOnly && editor.activeFocus
           color: pane.foreground
           placeholderText: pane.readOnlyMessage
           placeholderTextColor: Commons.Color.muted
@@ -537,7 +548,7 @@ Item {
             }
           }
           Keys.onPressed: function (event) {
-            if (editorClipboard.handle(event)) return
+            if (editorClipboard.handleShortcut(event)) return
             var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             var meta = (event.modifiers & Qt.MetaModifier) !== 0
             var alt = (event.modifiers & Qt.AltModifier) !== 0
@@ -561,7 +572,9 @@ Item {
             if (!alt && event.key === Qt.Key_N && ((ctrl && !meta) || (meta && !ctrl))) {
               if (pane.relayKey) pane.relayKey(event)
               event.accepted = true
+              return
             }
+            editorClipboard.handleEdit(event)
           }
         }
       }
